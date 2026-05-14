@@ -1,4 +1,5 @@
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 from fastapi.testclient import TestClient
@@ -14,26 +15,20 @@ class DevTokenAuthTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json(), {"status": "ok"})
 
-    def test_chat_without_token_returns_401(self):
-        with patch("app.auth.settings.jose_dev_token", "test-dev-token"):
-            response = TestClient(app).post("/chat", json={"message": "hola"})
+    def test_startup_does_not_auto_start_telegram_runtime(self):
+        with patch("app.main.settings.jose_dev_token", "test-dev-token"):
+            with patch("app.main.get_logger") as get_logger:
+                with TestClient(app):
+                    pass
 
-        self.assertEqual(response.status_code, 401)
-        self.assertEqual(response.json()["detail"]["code"], "invalid_token")
+        get_logger.return_value.info.assert_any_call("JOSE_DEV_TOKEN configured: %s", "true")
+        get_logger.return_value.info.assert_any_call(
+            "Telegram legacy runtime auto-start disabled in main app: %s",
+            "false",
+        )
 
-    def test_chat_with_wrong_token_returns_401(self):
-        with patch("app.auth.settings.jose_dev_token", "test-dev-token"):
-            response = TestClient(app).post(
-                "/chat",
-                headers={"Authorization": "Bearer wrong-token"},
-                json={"message": "hola"},
-            )
-
-        self.assertEqual(response.status_code, 401)
-        self.assertEqual(response.json()["detail"]["code"], "invalid_token")
-
-    def test_chat_with_correct_token_returns_success(self):
-        with patch("app.auth.settings.jose_dev_token", "test-dev-token"):
+    def test_chat_local_open_accepts_request_without_token(self):
+        with patch("app.auth.settings.chat_auth_mode", "local_open"):
             with patch(
                 "app.main.build_document_prompt",
                 return_value={"status": "EVIDENCE_FOUND", "prompt": "context prompt", "chunks": []},
@@ -49,25 +44,98 @@ class DevTokenAuthTests(unittest.TestCase):
                         "answer": "ok",
                     },
                 ):
-                    response = TestClient(app).post(
-                        "/chat",
-                        headers={"Authorization": "Bearer test-dev-token"},
-                        json={"message": "hola"},
-                    )
+                    response = TestClient(app).post("/chat", json={"message": "hola"})
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["answer"], "ok")
+        self.assertTrue(response.json()["trace_id"])
+
+    def test_chat_bearer_required_without_token_returns_401(self):
+        with patch("app.auth.settings.chat_auth_mode", "bearer_required"):
+            with patch("app.auth.settings.jose_dev_token", "test-dev-token"):
+                response = TestClient(app).post("/chat", json={"message": "hola"})
+
+        self.assertEqual(response.status_code, 401)
+        self.assertEqual(response.json()["detail"]["code"], "invalid_token")
+
+    def test_chat_with_wrong_token_returns_401(self):
+        with patch("app.auth.settings.chat_auth_mode", "bearer_required"):
+            with patch("app.auth.settings.jose_dev_token", "test-dev-token"):
+                response = TestClient(app).post(
+                    "/chat",
+                    headers={"Authorization": "Bearer wrong-token"},
+                    json={"message": "hola"},
+                )
+
+        self.assertEqual(response.status_code, 401)
+        self.assertEqual(response.json()["detail"]["code"], "invalid_token")
+
+    def test_chat_with_correct_token_returns_success(self):
+        with patch("app.auth.settings.chat_auth_mode", "bearer_required"):
+            with patch("app.auth.settings.jose_dev_token", "test-dev-token"):
+                with patch(
+                    "app.main.build_document_prompt",
+                    return_value={"status": "EVIDENCE_FOUND", "prompt": "context prompt", "chunks": []},
+                ):
+                    with patch(
+                        "app.main.ask_chat",
+                        return_value={
+                            "status": "ok",
+                            "provider": "ollama",
+                            "model": "granite4.1:8b",
+                            "temperature": 0.2,
+                            "use_rag": True,
+                            "answer": "ok",
+                        },
+                    ):
+                        response = TestClient(app).post(
+                            "/chat",
+                            headers={"Authorization": "Bearer test-dev-token"},
+                            json={"message": "hola"},
+                        )
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["answer"], "ok")
 
+    def test_chat_disabled_returns_403(self):
+        with patch("app.auth.settings.chat_auth_mode", "disabled"):
+            response = TestClient(app).post("/chat", json={"message": "hola"})
+
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(response.json()["detail"]["code"], "chat_disabled")
+
     def test_chat_returns_500_when_server_token_missing(self):
-        with patch("app.auth.settings.jose_dev_token", None):
-            response = TestClient(app).post(
-                "/chat",
-                headers={"Authorization": "Bearer anything"},
-                json={"message": "hola"},
-            )
+        with patch("app.auth.settings.chat_auth_mode", "bearer_required"):
+            with patch("app.auth.settings.jose_dev_token", None):
+                response = TestClient(app).post(
+                    "/chat",
+                    headers={"Authorization": "Bearer anything"},
+                    json={"message": "hola"},
+                )
 
         self.assertEqual(response.status_code, 500)
         self.assertEqual(response.json()["detail"]["code"], "dev_token_not_configured")
+
+    def test_operational_eval_endpoint_still_requires_token(self):
+        with patch("app.auth.settings.jose_dev_token", "test-dev-token"):
+            response = TestClient(app).get("/api/evals/telegram?limit=1")
+
+        self.assertEqual(response.status_code, 401)
+        self.assertEqual(response.json()["detail"]["code"], "invalid_token")
+
+    def test_chat_eval_endpoint_is_open_in_local_open_mode(self):
+        with patch("app.auth.settings.chat_auth_mode", "local_open"):
+            response = TestClient(app).get("/api/evals/chat?limit=1")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIsInstance(response.json(), list)
+
+    def test_frontend_files_do_not_reference_operational_token_name(self):
+        frontend_js = Path("/home/user/LOCALES/frontend/app.js").read_text(encoding="utf-8")
+        frontend_html = Path("/home/user/LOCALES/frontend/index.html").read_text(encoding="utf-8")
+
+        self.assertNotIn("JOSE_DEV_TOKEN", frontend_js)
+        self.assertNotIn("JOSE_DEV_TOKEN", frontend_html)
 
 
 if __name__ == "__main__":
