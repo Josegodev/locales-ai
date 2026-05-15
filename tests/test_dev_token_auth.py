@@ -1,5 +1,6 @@
 import unittest
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from fastapi.testclient import TestClient
@@ -9,6 +10,16 @@ from app.main import app
 
 class DevTokenAuthTests(unittest.TestCase):
     CHAT_PAYLOAD = {"message": "hola", "provider": "ollama", "model": "granite4.1:8b"}
+    REPO_ROOT = Path(__file__).resolve().parents[1]
+
+    def setUp(self):
+        self._runs_tmp = TemporaryDirectory()
+        self._runs_patch = patch("app.main.chat_eval_runner.DEFAULT_OUT_DIR", str(Path(self._runs_tmp.name) / "runs"))
+        self._runs_patch.start()
+
+    def tearDown(self):
+        self._runs_patch.stop()
+        self._runs_tmp.cleanup()
 
     def test_health_remains_open_without_token(self):
         with patch("app.auth.settings.jose_dev_token", "test-dev-token"):
@@ -152,26 +163,28 @@ class DevTokenAuthTests(unittest.TestCase):
         self.assertEqual(response.json()["items"][1]["provider"], "openai")
 
     def test_frontend_files_do_not_reference_operational_token_name(self):
-        frontend_js = Path("/home/user/LOCALES/frontend/app.js").read_text(encoding="utf-8")
-        frontend_html = Path("/home/user/LOCALES/frontend/index.html").read_text(encoding="utf-8")
+        frontend_js = (self.REPO_ROOT / "frontend" / "app.js").read_text(encoding="utf-8")
+        frontend_html = (self.REPO_ROOT / "frontend" / "index.html").read_text(encoding="utf-8")
 
         self.assertNotIn("JOSE_DEV_TOKEN", frontend_js)
         self.assertNotIn("JOSE_DEV_TOKEN", frontend_html)
 
     def test_frontend_files_do_not_reference_telegram_endpoints(self):
-        frontend_js = Path("/home/user/LOCALES/frontend/app.js").read_text(encoding="utf-8")
-        frontend_html = Path("/home/user/LOCALES/frontend/index.html").read_text(encoding="utf-8")
+        frontend_js = (self.REPO_ROOT / "frontend" / "app.js").read_text(encoding="utf-8")
+        frontend_html = (self.REPO_ROOT / "frontend" / "index.html").read_text(encoding="utf-8")
 
         self.assertNotIn("/telegram/", frontend_js)
         self.assertNotIn("/api/evals/telegram", frontend_js)
-        self.assertIn("/api/evals/chat/run", frontend_js)
+        self.assertNotIn("/api/evals/chat/run", frontend_js)
+        self.assertIn("/api/evals/runs", frontend_js)
         self.assertIn("/api/models/chat", frontend_js)
         self.assertIn("/api/models/chat", frontend_html)
+        self.assertNotIn("Run evals", frontend_html)
         self.assertNotIn("Telegram legacy", frontend_html)
         self.assertNotIn("Telegram Evals", frontend_html)
 
     def test_frontend_model_selector_does_not_hardcode_granite_option(self):
-        frontend_html = Path("/home/user/LOCALES/frontend/index.html").read_text(encoding="utf-8")
+        frontend_html = (self.REPO_ROOT / "frontend" / "index.html").read_text(encoding="utf-8")
 
         self.assertNotIn('<option value="granite"', frontend_html)
         self.assertIn("Carga modelos del backend", frontend_html)
