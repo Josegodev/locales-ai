@@ -52,3 +52,7 @@ Follow the [installation instructions](../README.md#install-and-test) and [sibli
 ```
 
 The demo uses real loopback HTTP, a temporary project, scripted decisions and simulated Ollama responses. Its five checks cover analysis, rejection of model-supplied control fields, discard, approval with a backup and preservation of a later edit. They verify the review procedure. Model quality and the behavior of a live graphical session require separate evaluation.
+
+## Authorship
+
+I started working on this project under my previous GitHub account, `@lince69p`, and now maintain it as [@Josegodev](https://github.com/Josegodev). Both accounts are mine. The history retains the original author names and dates for the commits carried over to this repository.
