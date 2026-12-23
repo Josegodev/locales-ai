@@ -55,4 +55,4 @@ The demo uses real loopback HTTP, a temporary project, scripted decisions and si
 
 ## Authorship
 
-I started working on this project under my previous GitHub account, `@lince69p`, and now maintain it as [@Josegodev](https://github.com/Josegodev). Both accounts are mine. The history retains the original author names and dates for the commits carried over to this repository.
+I [created the repository](https://github.com/Josegodev/locales-ai/commit/a02cc51249113f46a659b070a346aa07b7877b78) as [@Josegodev](https://github.com/Josegodev) and committed the [initial runtime code](https://github.com/Josegodev/locales-ai/commit/b6e081108aecb51934b834ad765cbe28681cbee0) under my previous account, `@lince69p`. Both accounts are mine. I now maintain LOCALES as `@Josegodev`.
