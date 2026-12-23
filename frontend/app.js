@@ -82,19 +82,29 @@ const elements = {
 };
 
 const fallbackModels = [
-  { provider: "ollama", model: "granite4.1:8b", label: "Ollama / granite4.1:8b", is_default: true },
+  {
+    provider: "ollama",
+    model: "hf.co/mradermacher/Ektome-Qwen3-VL-8Bi-PristinelyUncensored-GGUF:Q4_K_M",
+    label: "Ollama / Ektome-Qwen3-VL-8Bi Q4_K_M",
+    is_default: true,
+  },
+  { provider: "ollama", model: "granite4.1:8b", label: "Ollama / granite4.1:8b" },
   { provider: "ollama", model: "ibm/granite-3.2-8b", label: "Ollama / ibm/granite-3.2-8b" },
   { provider: "openai", model: "gpt-5.5", label: "OpenAI / gpt-5.5" },
   { provider: "openai", model: "gpt-5.4-mini", label: "OpenAI / gpt-5.4-mini" },
   { provider: "openai", model: "gpt-4o-mini", label: "OpenAI / gpt-4o-mini" },
 ];
 const CREATE_DOCUMENT_PREFIX = "/creardoc";
+const IMAGE_COMMAND_PREFIX = "/imagen";
+const ANIME_COMMAND_PREFIX = "/anime";
+const IMAGE_COMMAND_PREFIXES = new Set([IMAGE_COMMAND_PREFIX, ANIME_COMMAND_PREFIX]);
+const IMAGE_REQUEST_TIMEOUT_MS = 180000;
 
 const hiddenModelNames = new Set([
   "qwen2.5-coder:1.5b-base",
 ]);
 const DEFAULT_CHAT_PROVIDER = "ollama";
-const DEFAULT_CHAT_MODEL = "granite4.1:8b";
+const DEFAULT_CHAT_MODEL = "hf.co/mradermacher/Ektome-Qwen3-VL-8Bi-PristinelyUncensored-GGUF:Q4_K_M";
 const DEFAULT_CHAT_TEMPERATURE = 0.2;
 const DEFAULT_TOP_P = 0.9;
 const DEFAULT_TOP_K = 40;
@@ -152,29 +162,12 @@ function modelOptionKey(provider, model) {
   return `${provider || "ollama"}::${model || ""}`;
 }
 
-function isOpenAIModel(model) {
-  return String(model || "").trim().startsWith("gpt-");
-}
-
-function inferProviderFromModel(model) {
-  return isOpenAIModel(model) ? "openai" : "ollama";
-}
-
 function normalizeProviderModel(provider, model) {
-  const normalizedModel = String(model || "").trim();
-  const normalizedProvider = String(provider || "").trim().toLowerCase();
-  const inferredProvider = inferProviderFromModel(normalizedModel);
-
-  if (normalizedProvider === "openai" && !isOpenAIModel(normalizedModel)) {
-    return { provider: inferredProvider, model: normalizedModel };
-  }
-  if (normalizedProvider === "ollama" && isOpenAIModel(normalizedModel)) {
-    return { provider: inferredProvider, model: normalizedModel };
-  }
-  if (normalizedProvider === "openai" || normalizedProvider === "ollama") {
-    return { provider: normalizedProvider, model: normalizedModel };
-  }
-  return { provider: inferredProvider, model: normalizedModel };
+  // El servidor valida la pareja. El nombre del modelo no autoriza cambiar de proveedor.
+  return {
+    provider: String(provider || "").trim().toLowerCase() || DEFAULT_CHAT_PROVIDER,
+    model: String(model || "").trim(),
+  };
 }
 
 function backendBaseUrl() {
@@ -398,7 +391,28 @@ function summarizeChatPayload(data) {
 }
 
 function isCreateDocumentCommand(message) {
-  return typeof message === "string" && message.trim().toLowerCase().startsWith(CREATE_DOCUMENT_PREFIX);
+  return typeof message === "string" && message.trim().toLowerCase().split(/\s+/, 1)[0] === CREATE_DOCUMENT_PREFIX;
+}
+
+function parseImageCommand(message) {
+  if (typeof message !== "string") return null;
+  const normalizedMessage = message.trim();
+  if (!normalizedMessage) return null;
+
+  const prefix = normalizedMessage.toLowerCase().split(/\s+/, 1)[0];
+  if (!IMAGE_COMMAND_PREFIXES.has(prefix)) return null;
+
+  return {
+    prefix,
+    instruction: normalizedMessage.slice(prefix.length).trim(),
+  };
+}
+
+function resolveChatImageUrl(imageUrl) {
+  if (typeof imageUrl !== "string" || !imageUrl.startsWith("/api/images/output/")) {
+    return "";
+  }
+  return endpoint(imageUrl);
 }
 
 async function fetchJsonWithLatency(path, options = {}) {
@@ -653,6 +667,15 @@ function renderChatMessages() {
     body.textContent = message.text;
     bubble.append(label, body);
 
+    if (message.contentType === "image" && message.imageUrl) {
+      const image = document.createElement("img");
+      image.className = "chat-generated-image";
+      image.src = message.imageUrl;
+      image.alt = message.imageFilename ? `Imagen generada: ${message.imageFilename}` : "Imagen generada";
+      image.loading = "lazy";
+      bubble.appendChild(image);
+    }
+
     if (message.meta?.length) {
       const meta = document.createElement("div");
       meta.className = "chat-meta";
@@ -732,9 +755,15 @@ function renderChatResponse(data, latencyMs, useRag) {
   elements.chatRaw.textContent = prettyJson(summarizeChatPayload(data));
   renderEvidence(data || {}, effectiveUseRag);
 
+  const contentType = data?.content_type === "image" ? "image" : "text";
+  const imageUrl = contentType === "image" ? resolveChatImageUrl(data?.image_url) : "";
+
   appendChatMessage({
     role: "assistant",
     text: answer || "(respuesta vacia)",
+    contentType,
+    imageUrl,
+    imageFilename: data?.image_filename,
     meta: [
       ["provider", data?.provider],
       ["model", data?.model],
@@ -779,9 +808,9 @@ function prefillCreateDocumentCommand() {
   elements.messageInput.style.height = `${Math.min(elements.messageInput.scrollHeight, 180)}px`;
 }
 
-function setChatPending(isPending) {
+function setChatPending(isPending, isImageRequest = false) {
   elements.chatButton.disabled = isPending;
-  elements.chatButton.textContent = isPending ? "Enviando..." : "Enviar";
+  elements.chatButton.textContent = isPending ? (isImageRequest ? "Generando imagen..." : "Enviando...") : "Enviar";
 }
 
 async function sendChat(event) {
@@ -794,6 +823,12 @@ async function sendChat(event) {
   }
 
   const payload = buildChatPayload(message);
+  const imageCommand = parseImageCommand(message);
+  const imageRequest = imageCommand !== null;
+  if (imageRequest && !imageCommand.instruction) {
+    setStatus(elements.chatStatus, `${imageCommand.prefix} necesita una descripción`, "error");
+    return;
+  }
   if (!payload.model) {
     setStatus(elements.chatStatus, "Selecciona un modelo valido antes de enviar", "error");
     return;
@@ -801,32 +836,79 @@ async function sendChat(event) {
 
   if (chatState.abortController) chatState.abortController.abort();
   chatState.abortController = new AbortController();
-  setChatPending(true);
-  setStatus(elements.chatStatus, "Enviando a /chat...", "muted");
+  setChatPending(true, false);
+  setStatus(
+    elements.chatStatus,
+    imageRequest ? "Esperando la respuesta del modelo de texto..." : "Enviando a /chat...",
+    "muted",
+  );
   clearInspection();
   elements.chatRaw.textContent = prettyJson({ request: payload });
   appendChatMessage({ role: "user", text: payload.message });
   elements.messageInput.value = "";
   elements.messageInput.style.height = "";
+  let requestPhase = imageRequest ? "text" : "chat";
 
   try {
-    console.info("[api] POST /chat url", endpoint("/chat"));
-    console.info("[api] POST /chat payload", payload);
-    const { data, latencyMs } = await fetchJsonWithLatency("/chat", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      signal: chatState.abortController.signal,
-      body: JSON.stringify(payload),
-    });
-    setStatus(elements.chatStatus, "Respuesta recibida", "ok");
-    renderChatResponse(data, latencyMs, payload.use_rag);
+    if (imageRequest) {
+      const textPayload = {
+        ...payload,
+        message: imageCommand.instruction,
+        use_rag: false,
+      };
+      console.info("[api] POST /chat text phase payload", textPayload);
+      const textResult = await fetchJsonWithLatency("/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        signal: chatState.abortController.signal,
+        body: JSON.stringify(textPayload),
+      });
+      if (typeof textResult.data?.answer !== "string" || !textResult.data.answer.trim()) {
+        const error = new Error("El modelo de texto no devolvió una respuesta válida; no se activó /imagen.");
+        error.code = "image_text_response_missing";
+        throw error;
+      }
+      renderChatResponse(textResult.data, textResult.latencyMs, false);
+
+      requestPhase = "image";
+      setChatPending(true, true);
+      setStatus(elements.chatStatus, "Texto recibido. Generando imagen con ComfyUI...", "muted");
+      elements.chatRaw.textContent = prettyJson({ request: payload, phase: "image" });
+      console.info("[api] POST /chat image phase payload", payload);
+      const imageResult = await fetchJsonWithLatency("/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        signal: chatState.abortController.signal,
+        timeoutMs: IMAGE_REQUEST_TIMEOUT_MS,
+        body: JSON.stringify(payload),
+      });
+      renderChatResponse(imageResult.data, imageResult.latencyMs, false);
+      setStatus(elements.chatStatus, "Respuesta e imagen recibidas", "ok");
+    } else {
+      console.info("[api] POST /chat payload", payload);
+      const { data, latencyMs } = await fetchJsonWithLatency("/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        signal: chatState.abortController.signal,
+        body: JSON.stringify(payload),
+      });
+      renderChatResponse(data, latencyMs, payload.use_rag);
+      setStatus(elements.chatStatus, "Respuesta recibida", "ok");
+    }
   } catch (error) {
     const messageText = visibleChatErrorMessage(error);
-    setStatus(elements.chatStatus, "Error llamando a /chat", "error");
+    const textWasAlreadyRendered = requestPhase === "image";
+    setStatus(
+      elements.chatStatus,
+      textWasAlreadyRendered ? "La imagen ha fallado; la respuesta de texto se conserva" : "Error llamando a /chat",
+      "error",
+    );
     elements.chatLatency.textContent = error.latencyMs ? String(error.latencyMs) : "-";
-    elements.warningsText.textContent = "La llamada al backend ha fallado.";
+    elements.warningsText.textContent = textWasAlreadyRendered
+      ? "ComfyUI ha fallado después de completar la respuesta de texto."
+      : "La llamada al backend ha fallado.";
     elements.chatRaw.textContent = error.data ? prettyJson(error.data) : messageText;
-    renderEvidence({}, payload.use_rag);
+    if (!textWasAlreadyRendered) renderEvidence({}, payload.use_rag);
     appendChatMessage({
       role: "assistant",
       text: messageText,

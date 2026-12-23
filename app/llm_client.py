@@ -1,3 +1,5 @@
+from collections.abc import Callable
+
 import requests
 
 from app.adapters.openai_client import (
@@ -14,10 +16,74 @@ from app.llm_errors import LLMClientError as BaseLLMClientError
 LLMClientError = BaseLLMClientError
 OPENAI_MODEL_PREFIX = "gpt-"
 CHAT_SYSTEM_PROMPT = (
-    "Te llamas Asistente eres el bot del llm lab del usuario, "
-    "tu función es responder a las preguntas de forma clara y concisa. "
+    "Eres el asistente de NúcleoChat. Responde a las preguntas de forma clara y concisa. "
     "Si no sabes la respuesta, di que no lo sabes."
 )
+IMAGE_PROMPT_SYSTEM_PROMPT = """You are an image-generation prompt adapter.
+
+Convert the user's request into a concise, descriptive English prompt
+suitable for a FLUX image-generation model.
+
+Preserve all requested subjects, actions, composition, environment,
+lighting, mood, colors and visual style.
+
+Do not invent important subjects or alter the user's intent.
+
+If the request is already in English, improve it only when useful.
+
+Return ONLY the final English image prompt.
+
+Do not explain.
+Do not use Markdown.
+Do not add quotation marks."""
+
+ROLEPLAY_IMAGE_PROMPT_SYSTEM_PROMPT = """You convert completed roleplay scenes into literal English SDXL prompts.
+
+Read the entire COMPLETED_ROLEPLAY_TEXT, but extract only details that can be rendered in one still image at the scene's end.
+USER_VISUAL_REQUEST has highest priority for requested clothing, no-clothing state, pose, action and location.
+SCENE_STATE contains persistent visual truth and must be preserved exactly until a later request changes it.
+CANONICAL_CHARACTER_IDENTITY is fixed and must never be replaced.
+
+Do not invent alternative clothing, poses, characters, locations, objects or physical traits.
+Exclude spoken dialogue, quoted phrases, thoughts, intentions, explanations, backstory, memories, metaphors, wishes and hypothetical events.
+Resolve pronouns using the supplied character identity and scene state.
+Describe only visual composition and camera framing; visible characters and explicitly established sex or anatomical traits; visible body parts; exact posture, orientation and spatial positions; current physical action; clothing or no-clothing state; location, objects, lighting, colors, expression and visual style.
+Never infer or invent sex, anatomy, nudity, body parts, poses or spatial relationships that the source does not establish.
+When clothing is "none", describe the character as wearing no clothing; never restore default clothing.
+
+Return ONLY concise comma-separated English visual clauses, not narrative prose.
+Do not explain. Do not use Markdown. Do not add quotation marks."""
+
+ROLEPLAY_FINAL_IMAGE_COMPOSER_SYSTEM_PROMPT = """Compose the final English image-generation prompt from the supplied draft.
+
+The draft may mix languages and may contain dialogue or narrative text. Translate every retained visual detail into English.
+Keep only details that can be represented in one still image:
+- scene composition, camera framing and viewpoint;
+- visible characters and explicitly established sex or anatomical traits;
+- visible body parts, posture, body orientation and spatial position;
+- current physical action and spatial relationships between subjects or objects;
+- visible appearance, expression, clothing or explicit no-clothing state;
+- location, environment, relevant objects, lighting, colors and visual style.
+
+Exclude spoken dialogue, quotations, thoughts, intentions, explanations, memories, backstory, metaphors, wishes, hypothetical events, temporal narration and prompt metadata labels.
+An emotion may remain only as a visible facial expression or body-language cue supported by the draft.
+Preserve every established visual fact and continuity constraint, but never infer or invent sex, anatomy, nudity, body parts, poses, positions, objects or actions.
+
+Return ONLY concise comma-separated English visual clauses suitable for an image model.
+Do not explain. Do not use Markdown. Do not add quotation marks."""
+
+ROLEPLAY_MESSAGE_IMAGE_PROMPT_SYSTEM_PROMPT = """Build one stable English image prompt from the supplied JSON.
+
+CANONICAL_CHARACTER_IDENTITY is fixed. Begin every prompt with its complete, faithful English translation. Never remove, replace or contradict any physical trait from it.
+SELECTED_MESSAGE_TEXT is the exact source for the current action, pose, location, objects, clothing, mood, lighting and colors. Translate all its visible details faithfully.
+VISUAL_STYLE is fixed when non-empty and must be preserved.
+Do not add facts from earlier messages, character memory, scene state or your own interpretation.
+When the selected message changes temporary clothing, pose or location, follow it without changing the canonical physical identity.
+Exclude spoken dialogue, quotations, thoughts, intentions, explanations, memories, backstory, metaphors, wishes and hypothetical events. Keep only details visible in one still image.
+Include explicitly established sex or anatomical traits, visible body parts, posture, orientation and spatial positions; never infer or invent them.
+
+Return ONLY concise comma-separated English visual clauses, not narrative prose.
+Do not explain. Do not use Markdown. Do not add quotation marks."""
 
 
 def _normalize_model_name(model: str | None) -> str | None:
@@ -73,6 +139,7 @@ def _resolve_ollama_model(model: str | None) -> str:
 def list_chat_models() -> list[dict[str, object]]:
     items: list[dict[str, object]] = []
     available_ollama_models = sorted(_list_ollama_models(), key=str.casefold)
+    default_ollama_model = settings.effective_ollama_model()
 
     for model_name in available_ollama_models:
         items.append(
@@ -80,7 +147,7 @@ def list_chat_models() -> list[dict[str, object]]:
                 "provider": "ollama",
                 "model": model_name,
                 "label": model_name,
-                "is_default": False,
+                "is_default": model_name == default_ollama_model,
             }
         )
 
@@ -90,7 +157,7 @@ def list_chat_models() -> list[dict[str, object]]:
                 "provider": "openai",
                 "model": model_name,
                 "label": f"OpenAI / {model_name}",
-                "is_default": model_name == DEFAULT_OPENAI_MODEL,
+                "is_default": False,
             }
         )
     return items
@@ -164,3 +231,37 @@ def ask_chat(
         requests_module=requests,
         settings_obj=settings,
     )
+
+
+def build_image_prompt(
+    instruction: str,
+    *,
+    model: str | None = None,
+    max_tokens: int | None = None,
+    system_prompt: str | None = None,
+    ask_chat_fn: Callable[..., dict] = ask_chat,
+) -> dict:
+    if not isinstance(instruction, str) or not instruction.strip():
+        raise LLMClientError("llm_generation_failed", "image_instruction_required")
+
+    result = ask_chat_fn(
+        message=instruction.strip(),
+        provider="ollama",
+        model=model,
+        max_tokens=max_tokens,
+        temperature=0.0,
+        top_p=None,
+        top_k=None,
+        use_rag=False,
+        system_prompt=system_prompt or IMAGE_PROMPT_SYSTEM_PROMPT,
+    )
+    if not isinstance(result, dict):
+        raise LLMClientError("llm_invalid_response", "ollama_image_prompt_invalid")
+    if result.get("provider") != "ollama":
+        raise LLMClientError("llm_provider_error", "image_prompt_provider_must_be_ollama")
+
+    prompt = result.get("answer")
+    if not isinstance(prompt, str) or not prompt.strip():
+        raise LLMClientError("llm_missing_content", "ollama_image_prompt_missing")
+
+    return {**result, "answer": prompt.strip()}

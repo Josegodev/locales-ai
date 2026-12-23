@@ -7,7 +7,7 @@ from tempfile import TemporaryDirectory
 
 
 def _load_runner_module():
-    module_path = Path("/home/user/LOCALES/scripts/run_chat_evals.py")
+    module_path = Path(__file__).resolve().parents[1] / "scripts" / "run_chat_evals.py"
     spec = importlib.util.spec_from_file_location("run_chat_evals_module", module_path)
     module = importlib.util.module_from_spec(spec)
     assert spec.loader is not None

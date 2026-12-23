@@ -7,6 +7,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+from urllib.parse import quote
 
 from fastapi import HTTPException
 
@@ -18,8 +19,11 @@ from DB.chunks.document_context import (
     source_intent_from_corpus_hint,
 )
 from app.chat.commands import (
+    ANIME_COMMAND,
+    ANIME_PREFIX,
     CREATE_DOCUMENT_COMMAND,
-    CREATE_DOCUMENT_PREFIX,
+    IMAGE_COMMAND,
+    IMAGE_PREFIX,
     parse_chat_command as parse_chat_command_impl,
 )
 from app.chat.evidence import (
@@ -30,10 +34,7 @@ from app.chat.evidence import (
 )
 from app.chat.fallback import (
     ACTIVE_CONTEXT_NO_EVIDENCE_WARNING,
-    ANSWER_MODE_DOCUMENTARY,
     ANSWER_MODE_SAFE_REFUSAL,
-    ANSWER_MODE_STANDARD,
-    NO_EVIDENCE_EXPLANATION,
     NO_EVIDENCE_WARNING,
     clear_evidence_trace as clear_evidence_trace_impl,
     finalize_rag_answer as finalize_rag_answer_impl,
@@ -43,7 +44,8 @@ from app.chat.fallback import (
     strip_no_evidence_markers as strip_no_evidence_markers_impl,
 )
 from app.config import settings
-from app.llm_client import LLMClientError, ask_chat, resolve_provider_model
+from app.llm_client import LLMClientError, ask_chat, build_image_prompt, resolve_provider_model
+from app import image_runtime
 from app.observability.chat_runs import list_chat_runs, save_chat_run
 from app.observability.logging import log_event
 from app.observability.trace import new_trace_id
@@ -51,6 +53,7 @@ from app.rag_client import query_remote_rag
 from app.schemas import (
     ChatRequest,
     ChatResponse,
+    ImageGenerationRequest,
     RETRIEVAL_TOP_K_DEFAULT,
     RETRIEVAL_TOP_K_MAX,
     TEMPERATURE_DEFAULT,
@@ -452,6 +455,10 @@ def _persist_chat_run(
     trace_id: str,
     request: ChatRequest,
     final_answer: str,
+    content_type: str,
+    image_trace_id: str | None,
+    image_filename: str | None,
+    image_generation_time_seconds: float | None,
     provider: str,
     requested_model: str | None,
     model: str | None,
@@ -515,6 +522,10 @@ def _persist_chat_run(
             "endpoint": "/chat",
             "input": request.message,
             "response": final_answer or None,
+            "content_type": content_type,
+            "image_trace_id": image_trace_id,
+            "image_filename": image_filename,
+            "image_generation_time_seconds": image_generation_time_seconds,
             "provider": provider,
             "requested_model": requested_model,
             "model": model,
@@ -755,6 +766,208 @@ def _run_create_document_command(
     }
 
 
+def _run_image_command(
+    *,
+    ask_chat_fn,
+    run_image_request_fn,
+    request: ChatRequest,
+    trace_id: str,
+    provider: str,
+    model: str,
+    command: str,
+    image_model: str | None,
+    effective_max_tokens: int | None,
+    settings_obj,
+) -> tuple[ChatResponse, dict]:
+    parsed_command = parse_chat_command(request.message)
+    instruction = parsed_command.get("instruction", "") if isinstance(parsed_command, dict) else ""
+    if not instruction:
+        command_prefix = ANIME_PREFIX if command == ANIME_COMMAND else IMAGE_PREFIX
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "trace_id": trace_id,
+                "status": "error",
+                "code": "missing_instruction",
+                "message": f"El comando {command_prefix} requiere una descripción después del prefijo.",
+                "retrieval_status": "DISABLED",
+                "chunk_ids": [],
+                "document_ids": [],
+                "source_filenames": [],
+                "query_original": request.message,
+                "use_rag": False,
+                "warnings": [],
+                "command": command,
+                "tool_called": "image_generation",
+            },
+        )
+
+    configured_prompt_model = settings_obj.effective_image_prompt_model()
+    prompt_model = configured_prompt_model or (model if provider == "ollama" else None)
+    llm_started_at = time.perf_counter()
+    try:
+        prompt_result = build_image_prompt(
+            instruction,
+            model=prompt_model,
+            max_tokens=effective_max_tokens,
+            ask_chat_fn=ask_chat_fn,
+        )
+    except LLMClientError as exc:
+        http_status = 504 if exc.code == "llm_timeout" else 503 if exc.code in {"llm_unavailable", "llm_network_error"} else 502
+        raise HTTPException(
+            status_code=http_status,
+            detail={
+                "trace_id": trace_id,
+                "status": "error",
+                "code": exc.code,
+                "message": "No he podido preparar el prompt de imagen con el modelo local.",
+                "retrieval_status": "DISABLED",
+                "chunk_ids": [],
+                "document_ids": [],
+                "source_filenames": [],
+                "query_original": request.message,
+                "use_rag": False,
+                "warnings": [],
+                "command": command,
+                "tool_called": "image_prompt_adapter",
+            },
+        ) from exc
+    generation_latency_ms = int((time.perf_counter() - llm_started_at) * 1000)
+    english_prompt = prompt_result["answer"]
+
+    image_started_at = time.perf_counter()
+    try:
+        image_request_data: dict[str, Any] = {
+            "prompt": english_prompt,
+            "model": image_model,
+        }
+        if image_model == "anime":
+            image_request_data.update({"width": 512, "height": 512})
+        image_response = run_image_request_fn(
+            ImageGenerationRequest(**image_request_data),
+            trace_id=trace_id,
+            source="chat",
+            command=command,
+            settings_obj=settings_obj,
+        )
+    except HTTPException as exc:
+        detail = exc.detail if isinstance(exc.detail, dict) else {}
+        code = detail.get("code") if isinstance(detail.get("code"), str) else "image_generation_failed"
+        messages = {
+            "image_backend_unavailable": "No he podido generar la imagen porque el servicio de imágenes no está disponible.",
+            "image_timeout": "La generación de imagen ha superado el tiempo máximo.",
+        }
+        raise HTTPException(
+            status_code=exc.status_code,
+            detail={
+                "trace_id": trace_id,
+                "status": "error",
+                "code": code,
+                "message": messages.get(code, "No he podido generar la imagen."),
+                "retrieval_status": "DISABLED",
+                "chunk_ids": [],
+                "document_ids": [],
+                "source_filenames": [],
+                "query_original": request.message,
+                "use_rag": False,
+                "warnings": [],
+                "command": command,
+                "tool_called": "image_generation",
+                "tool_result_status": "error",
+            },
+        ) from exc
+    tool_latency_ms = int((time.perf_counter() - image_started_at) * 1000)
+
+    if image_response.trace_id != trace_id:
+        raise HTTPException(
+            status_code=502,
+            detail={
+                "trace_id": trace_id,
+                "status": "error",
+                "code": "image_trace_mismatch",
+                "message": "La generación terminó con una traza distinta a la conversación.",
+                "retrieval_status": "DISABLED",
+                "chunk_ids": [],
+                "document_ids": [],
+                "source_filenames": [],
+                "query_original": request.message,
+                "use_rag": False,
+                "warnings": [],
+                "command": command,
+                "tool_called": "image_generation",
+                "tool_result_status": "error",
+            },
+        )
+
+    filename = image_response.image_filename
+    if image_response.status != "completed" or not isinstance(filename, str) or not filename:
+        raise HTTPException(
+            status_code=502,
+            detail={
+                "trace_id": trace_id,
+                "status": "error",
+                "code": "image_invalid_response",
+                "message": "La generación terminó sin un nombre de imagen válido.",
+                "retrieval_status": "DISABLED",
+                "chunk_ids": [],
+                "document_ids": [],
+                "source_filenames": [],
+                "query_original": request.message,
+                "use_rag": False,
+                "warnings": [],
+                "command": command,
+                "tool_called": "image_generation",
+                "tool_result_status": "error",
+            },
+        )
+
+    response_provider = prompt_result.get("provider")
+    response_model = prompt_result.get("model")
+    response_temperature = prompt_result.get("temperature")
+    response = ChatResponse(
+        trace_id=trace_id,
+        status="ok",
+        provider=response_provider if isinstance(response_provider, str) else "ollama",
+        model=response_model if isinstance(response_model, str) else (prompt_model or "ollama"),
+        temperature=float(response_temperature) if isinstance(response_temperature, (int, float)) else 0.0,
+        temperature_ignored=bool(prompt_result.get("temperature_ignored", False)),
+        use_rag=False,
+        answer="Imagen generada.",
+        latency_ms=generation_latency_ms + tool_latency_ms,
+        retrieval_status="DISABLED",
+        answer_mode="image",
+        warnings=[],
+        command=command,
+        tool_called="image_generation",
+        tool_result_status="completed",
+        content_type="image",
+        image_url=f"/api/images/output/{quote(filename, safe='')}",
+        image_filename=filename,
+        image_generation_time_seconds=image_response.generation_time_seconds,
+    )
+    return response, {
+        "generation_latency_ms": generation_latency_ms,
+        "tool_latency_ms": tool_latency_ms,
+        "provider": response.provider,
+        "model": response.model,
+        "temperature": response.temperature,
+        "top_p": prompt_result.get("top_p"),
+        "top_k": prompt_result.get("top_k"),
+        "effective_max_tokens": prompt_result.get("max_tokens", effective_max_tokens),
+        "tokens_input": prompt_result.get("prompt_eval_count"),
+        "tokens_output": prompt_result.get("eval_count"),
+        "tokens_total": prompt_result.get("tokens_total"),
+        "prompt_eval_count": prompt_result.get("prompt_eval_count"),
+        "eval_count": prompt_result.get("eval_count"),
+        "prompt_eval_duration": prompt_result.get("prompt_eval_duration"),
+        "eval_duration": prompt_result.get("eval_duration"),
+        "total_duration": prompt_result.get("total_duration"),
+        "load_duration": prompt_result.get("load_duration"),
+        "image_generation_time_seconds": image_response.generation_time_seconds,
+        "image_filename": filename,
+    }
+
+
 def _run_async_document_tool(*, request, create_document_tool_fn=None) -> dict:
     import asyncio
 
@@ -790,6 +1003,11 @@ def run_chat_request(
         "create_document_tool",
         create_document_tool,
     )
+    run_image_request_fn = _dependency_or_default(
+        dependencies,
+        "run_image_request",
+        image_runtime.run_image_request,
+    )
 
     trace_id = request.trace_id or new_trace_id_fn()
     requested_model = request.model.strip() if isinstance(request.model, str) and request.model.strip() else None
@@ -809,6 +1027,10 @@ def run_chat_request(
     generation_latency_ms = 0
     answer_mode = "unknown"
     final_answer = ""
+    content_type = "text"
+    image_trace_id: str | None = None
+    image_filename: str | None = None
+    image_generation_time_seconds: float | None = None
     error_message: str | None = None
     trace_source = _chat_trace_source(request.user_id, request.chat_id)
     conversation_id = request.conversation_id
@@ -897,24 +1119,44 @@ def run_chat_request(
             )
         provider, model = resolve_provider_model_fn(provider, request.model)
         if parsed_command is not None:
-            trace_source = "frontend"
             command = parsed_command["command"]
-            tool_called = "create_document"
             use_rag = False
             context["retrieval_status"] = "DISABLED"
-            command_response, command_metadata = _run_create_document_command(
-                ask_chat_fn=ask_chat_fn,
-                create_document_tool_fn=create_document_tool_fn,
-                request=request,
-                trace_id=trace_id,
-                provider=provider,
-                model=model,
-                temperature=temperature,
-                top_p=top_p,
-                top_k=top_k,
-                effective_max_tokens=effective_max_tokens,
-            )
-            status = "ok"
+            if command == CREATE_DOCUMENT_COMMAND:
+                trace_source = "frontend"
+                tool_called = "create_document"
+                command_response, command_metadata = _run_create_document_command(
+                    ask_chat_fn=ask_chat_fn,
+                    create_document_tool_fn=create_document_tool_fn,
+                    request=request,
+                    trace_id=trace_id,
+                    provider=provider,
+                    model=model,
+                    temperature=temperature,
+                    top_p=top_p,
+                    top_k=top_k,
+                    effective_max_tokens=effective_max_tokens,
+                )
+            elif command in {IMAGE_COMMAND, ANIME_COMMAND}:
+                trace_source = "chat"
+                tool_called = "image_generation"
+                content_type = "image"
+                if parsed_command.get("instruction"):
+                    image_trace_id = trace_id
+                command_response, command_metadata = _run_image_command(
+                    ask_chat_fn=ask_chat_fn,
+                    run_image_request_fn=run_image_request_fn,
+                    request=request,
+                    trace_id=trace_id,
+                    provider=provider,
+                    model=model,
+                    command=command,
+                    image_model="anime" if command == ANIME_COMMAND else None,
+                    effective_max_tokens=effective_max_tokens,
+                    settings_obj=settings_obj,
+                )
+            else:
+                raise HTTPException(status_code=400, detail={"code": "unknown_command"})
             retrieval_status = "DISABLED"
             answer_mode = command_response.answer_mode or "tool_result"
             final_answer = command_response.answer
@@ -923,8 +1165,8 @@ def run_chat_request(
             provider = command_metadata["provider"]
             model = command_metadata["model"]
             temperature = command_metadata["temperature"]
-            top_p = command_metadata["top_p"]
-            top_k = command_metadata["top_k"]
+            top_p = command_metadata.get("top_p")
+            top_k = command_metadata.get("top_k")
             effective_max_tokens = command_metadata["effective_max_tokens"]
             llm_metrics["tokens_input"] = command_metadata["tokens_input"]
             llm_metrics["tokens_output"] = command_metadata["tokens_output"]
@@ -943,13 +1185,18 @@ def run_chat_request(
             overwrite_requested = command_response.overwrite_requested
             overwrite_applied = command_response.overwrite_applied
             overwrite_reason = command_response.overwrite_reason
-            return command_response.model_copy(
+            content_type = command_response.content_type
+            image_filename = command_response.image_filename
+            image_generation_time_seconds = command_response.image_generation_time_seconds
+            command_response = command_response.model_copy(
                 update={
                     "conversation_id": conversation_id,
                     "conversation_window": conversation_window,
                     "conversation_messages_used": 0,
                 }
             )
+            status = "ok"
+            return command_response
         active_document_title = _normalize_active_document_title(request.active_document_title)
         use_active_context, active_context_reason = _should_use_active_context(
             query=request.message,
@@ -1017,7 +1264,6 @@ def run_chat_request(
             context["retrieval_status"] = retrieval_status
 
         if use_rag and retrieval_status in MARKER_ONLY_RETRIEVAL_STATUSES:
-            status = "ok"
             final_answer = _no_evidence_answer()
             answer_mode = ANSWER_MODE_SAFE_REFUSAL
             safe_refusal_response = _build_safe_refusal_chat_response(
@@ -1034,6 +1280,7 @@ def run_chat_request(
                 conversation_messages_used=conversation_messages_used,
             )
             warnings = [item for item in safe_refusal_response.warnings if isinstance(item, str)]
+            status = "ok"
             return safe_refusal_response
 
         llm_started_at = time.perf_counter()
@@ -1099,8 +1346,6 @@ def run_chat_request(
             use_rag = result["use_rag"]
         if temperature_ignored and "temperature_ignored_by_provider" not in warnings:
             warnings.append("temperature_ignored_by_provider")
-        status = "ok"
-
         chunk_texts, chunk_ids, document_ids, source_filenames = _extract_chunk_response_data(context.get("chunks", [])) if use_rag else ([], [], [], [])
         context["chunk_ids"] = list(chunk_ids)
         context["document_ids"] = list(document_ids)
@@ -1141,6 +1386,7 @@ def run_chat_request(
             )
             response_chunk_ids = list(safe_refusal_response.chunk_ids)
             warnings = [item for item in safe_refusal_response.warnings if isinstance(item, str)]
+            status = "ok"
             return safe_refusal_response
 
         final_answer, answer_mode = _finalize_rag_answer(
@@ -1195,26 +1441,14 @@ def run_chat_request(
         final_answer = chat_response.answer
         warnings = [item for item in chat_response.warnings if isinstance(item, str)]
         response_chunk_ids = list(chat_response.chunk_ids)
+        status = "ok"
         return chat_response
 
     except LLMClientError as exc:
         error_code = exc.code
         error_message = str(exc)
-        http_status = 502
-        if exc.code == "invalid_provider_model_pair":
-            http_status = 400
-        elif exc.code in {"llm_unavailable", "llm_network_error"}:
-            http_status = 503
-        elif exc.code in {"llm_timeout"}:
-            http_status = 504
-        elif exc.code == "llm_model_not_available":
-            http_status = 404
-        elif exc.code == "llm_auth_error":
-            http_status = 401
-        elif exc.code == "llm_rate_limited":
-            http_status = 429
         raise HTTPException(
-            status_code=http_status,
+            status_code=exc.http_status,
             detail={
                 "trace_id": trace_id,
                 "status": "error",
@@ -1298,6 +1532,10 @@ def run_chat_request(
                     trace_id=trace_id,
                     request=request,
                     final_answer=final_answer,
+                    content_type=content_type,
+                    image_trace_id=image_trace_id,
+                    image_filename=image_filename,
+                    image_generation_time_seconds=image_generation_time_seconds,
                     provider=provider,
                     requested_model=requested_model,
                     model=model.strip() if isinstance(model, str) and model.strip() else None,
@@ -1387,6 +1625,10 @@ def run_chat_request(
             command=command,
             tool_called=tool_called,
             tool_result_status=tool_result_status,
+            content_type=content_type,
+            image_trace_id=image_trace_id,
+            image_filename=image_filename,
+            image_generation_time_seconds=image_generation_time_seconds,
             document_path=document_path,
             document_filename=document_filename,
             chars_written=chars_written,

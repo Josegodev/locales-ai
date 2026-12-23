@@ -24,7 +24,7 @@ class FrontendGenerationControlsStaticTests(unittest.TestCase):
         self.assertIn("Top K generacion", frontend_html)
         self.assertIn("Aleatoriedad de la respuesta.", frontend_html)
         self.assertIn("Probabilidad acumulada considerada.", frontend_html)
-        self.assertIn("Candidatos del modelo. No afecta al RAG.", frontend_html)
+        self.assertIn("Candidatos del modelo. Con RAG también limita la búsqueda a un máximo de 10 fragmentos.", frontend_html)
         self.assertIn('id="responseTopP"', frontend_html)
         self.assertIn('id="responseTopK"', frontend_html)
         self.assertIn('id="runDetailTopP"', frontend_html)

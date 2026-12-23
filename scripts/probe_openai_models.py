@@ -18,8 +18,7 @@ from openai import (
 )
 
 # Allows `python scripts/probe_openai_models.py` to import top-level packages.
-REPO_ROOT = Path(__file__).resolve().parents[1]
-if str(REPO_ROOT) not in sys.path:
+if str(REPO_ROOT := Path(__file__).resolve().parents[1]) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from app.config import settings

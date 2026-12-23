@@ -53,6 +53,9 @@ class SchemasContractTests(unittest.TestCase):
         self.assertEqual(response.answer_mode, "documentary_answer")
         self.assertEqual(response.latency_ms, 9)
         self.assertEqual(response.warnings, ["warning-text", {"code": "RAG_FALLBACK"}])
+        self.assertEqual(response.content_type, "text")
+        self.assertIsNone(response.image_url)
+        self.assertIsNone(response.image_filename)
 
 
 if __name__ == "__main__":

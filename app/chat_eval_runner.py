@@ -507,9 +507,6 @@ def run_chat_evals(
     created_at = created_at_dt.isoformat()
     results: list[dict[str, Any]] = []
     exit_code = 0
-    case_request = request_case_fn
-    if case_request is None:
-        case_request = lambda payload: request_case_result(base_url=base_url, payload=payload, timeout=timeout)
 
     for position, case in enumerate(selected_cases):
         case_id = case.get("id")
@@ -519,7 +516,10 @@ def run_chat_evals(
         baseline_item = baseline_index.get(case_id, {})
         payload = build_chat_payload(case)
         try:
-            actual = case_request(payload)
+            if request_case_fn is None:
+                actual = request_case_result(base_url=base_url, payload=payload, timeout=timeout)
+            else:
+                actual = request_case_fn(payload)
         except BackendUnavailableError:
             message = f"Backend unavailable at {base_url}"
             results.append(build_backend_error_result(case, message))

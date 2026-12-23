@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>RolChat v0.1</title>
+  <link rel="stylesheet" href="./roleplay.css">
+  <script src="./runtime-config.js"></script>
+  <script src="./api-client.js"></script>
+  <script src="./roleplay.js" defer></script>
+</head>
+<body>
+  <header class="rc-topbar">
+    <div class="rc-brand">
+      <span class="rc-mark">RC</span>
+      <span><strong>RolChat</strong><small>roleplay local · v0.1</small></span>
+    </div>
+    <div class="rc-health" aria-label="Estado de servicios">
+      <span id="ollamaHealth" class="health-pill pending">Ollama · comprobando</span>
+      <span id="comfyHealth" class="health-pill pending">ComfyUI · comprobando</span>
+      <a href="./index.html" class="quiet-link">NúcleoChat</a>
+    </div>
+  </header>
+
+  <div class="mobile-actions">
+    <button id="openLibrary" type="button">Personajes</button>
+    <button id="openInspector" type="button">Escena y memoria</button>
+  </div>
+
+  <main class="rc-shell">
+    <aside id="libraryPanel" class="rc-sidebar" aria-label="Personajes y sesiones">
+      <div class="panel-heading">
+        <div><span class="kicker">Biblioteca</span><h1>Personajes</h1></div>
+        <button id="newCharacter" type="button" title="Crear personaje">+</button>
+      </div>
+      <div id="characterList" class="character-list"></div>
+      <div class="session-heading">
+        <h2>Sesiones</h2>
+        <button id="newSession" type="button" disabled>Nueva</button>
+      </div>
+      <div id="sessionList" class="session-list"></div>
+    </aside>
+
+    <section class="rc-chat" aria-label="Conversación de roleplay">
+      <header class="chat-header">
+        <div id="activeAvatar" class="avatar">RC</div>
+        <div class="chat-identity">
+          <span id="activeTagline" class="kicker">Selecciona una sesión</span>
+          <h2 id="activeTitle">RolChat</h2>
+        </div>
+        <label class="reference-control" for="activeReference">
+          <span>Referencia visual</span>
+          <select id="activeReference" disabled>
+            <option value="">Sin referencias</option>
+          </select>
+        </label>
+        <div class="chat-header-actions">
+          <button id="editCharacter" type="button" disabled>Editar personaje</button>
+          <button id="renameSession" type="button" disabled>Renombrar</button>
+          <button id="deleteSession" class="danger" type="button" disabled>Eliminar</button>
+        </div>
+      </header>
+
+      <div id="emptyState" class="empty-state">
+        <strong>Crea un personaje para empezar.</strong>
+        <span>Su ficha, escenas y recuerdos permanecerán separados de NúcleoChat.</span>
+      </div>
+      <div id="messageList" class="message-list" aria-live="polite"></div>
+
+      <form id="chatForm" class="rc-composer">
+        <label class="sr-only" for="messageInput">Mensaje</label>
+        <textarea id="messageInput" rows="2" maxlength="12000" placeholder="Escribe dentro de la escena…" disabled></textarea>
+        <div class="composer-footer">
+          <label><input id="explicitImage" type="checkbox"> Pedir imagen de este turno</label>
+          <label><input id="debugMode" type="checkbox"> Debug</label>
+          <span id="chatStatus" class="status-text">Sin sesión</span>
+          <button id="stopChat" type="button" hidden>Detener</button>
+          <button id="sendChat" type="submit" disabled>Enviar</button>
+        </div>
+      </form>
+    </section>
+
+    <aside id="inspectorPanel" class="rc-inspector" aria-label="Escena, memorias y ajustes">
+      <details open>
+        <summary>Estado de escena</summary>
+        <textarea id="sceneEditor" rows="14" spellcheck="false" disabled>{}</textarea>
+        <button id="saveScene" type="button" disabled>Guardar escena</button>
+      </details>
+
+      <details open>
+        <summary>Memorias</summary>
+        <form id="memoryForm" class="memory-form">
+          <select id="memoryType" disabled>
+            <option value="user_fact">Dato del usuario</option>
+            <option value="character_fact">Dato del personaje</option>
+            <option value="relationship">Relación</option>
+            <option value="world">Mundo</option>
+            <option value="event">Evento</option>
+            <option value="preference">Preferencia</option>
+          </select>
+          <input id="memoryContent" maxlength="4000" placeholder="Nueva memoria" disabled>
+          <label><input id="memoryPinned" type="checkbox" disabled> Fijada</label>
+          <button id="addMemory" type="submit" disabled>Añadir</button>
+        </form>
+        <div id="memoryList" class="memory-list"></div>
+      </details>
+
+      <details open>
+        <summary>Imágenes automáticas</summary>
+        <p id="imageModel" class="status-text">Modelo visual: comprobando…</p>
+        <label class="setting-row"><span>Activadas</span><input id="autoImage" type="checkbox" disabled></label>
+        <label class="setting-row"><span>Frecuencia</span>
+          <select id="imageFrequency" disabled>
+            <option value="low">Baja</option>
+            <option value="medium">Media</option>
+            <option value="high">Alta</option>
+          </select>
+        </label>
+      </details>
+
+      <details id="debugPanel" hidden>
+        <summary>Debug del último turno</summary>
+        <pre id="debugOutput">Sin datos</pre>
+      </details>
+    </aside>
+  </main>
+
+  <dialog id="characterDialog">
+    <form id="characterForm" method="dialog" class="character-form">
+      <div class="dialog-heading"><h2 id="characterDialogTitle">Nuevo personaje</h2><button value="cancel" formnovalidate>×</button></div>
+      <input id="characterId" type="hidden">
+      <label>Nombre <input id="characterName" required maxlength="120"></label>
+      <label>Descripción corta <input id="characterTagline" maxlength="300"></label>
+      <label>Personalidad <textarea id="characterPersonality" rows="4" maxlength="8000"></textarea></label>
+      <label>Forma de hablar <textarea id="characterSpeech" rows="3" maxlength="4000"></textarea></label>
+      <label>Reglas de interpretación, una por línea <textarea id="characterRules" rows="4"></textarea></label>
+      <label>Escenario inicial <textarea id="characterScenario" rows="4" maxlength="8000"></textarea></label>
+      <label>Saludo opcional <textarea id="characterGreeting" rows="3" maxlength="4000"></textarea></label>
+      <label>Identidad visual canónica <textarea id="characterVisual" rows="3" maxlength="4000"></textarea></label>
+      <label>Ropa inicial <input id="characterClothing" maxlength="2000"></label>
+      <label>Estilo de imagen <input id="characterImageStyle" maxlength="2000"></label>
+      <label>Prompt negativo <textarea id="characterNegative" rows="2" maxlength="4000"></textarea></label>
+      <label>Seed estable opcional <input id="characterSeed" type="number" min="0" step="1"></label>
+      <section class="reference-editor" aria-labelledby="referenceEditorTitle">
+        <div class="reference-editor-heading">
+          <strong id="referenceEditorTitle">Imágenes de referencia</strong>
+          <button id="syncCharacterImages" type="button" hidden>Sincronizar carpeta</button>
+        </div>
+        <div id="characterImageGrid" class="reference-grid"></div>
+        <label>Añadir imagen
+          <input id="characterImageFile" type="file" accept="image/png,image/jpeg,image/webp">
+        </label>
+      </section>
+      <div class="dialog-actions">
+        <button id="deleteCharacter" class="danger" type="button" hidden>Eliminar personaje</button>
+        <span></span>
+        <button value="cancel" formnovalidate>Cancelar</button>
+        <button id="saveCharacter" value="default">Guardar</button>
+      </div>
+    </form>
+  </dialog>
+
+  <div id="toast" class="toast" role="status" hidden></div>
+</body>
+</html>

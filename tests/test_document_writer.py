@@ -1,4 +1,5 @@
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -7,6 +8,21 @@ from app.services import document_writer
 
 
 class DocumentWriterTests(unittest.TestCase):
+    def test_same_second_and_trace_prefix_preserve_both_documents(self):
+        fixed_time = datetime(2026, 5, 1, tzinfo=timezone.utc)
+        with (
+            TemporaryDirectory() as tmpdir,
+            patch.object(document_writer, "DOCUMENTS_DIR", Path(tmpdir)),
+            patch.object(document_writer, "datetime", wraps=datetime) as clock,
+        ):
+            clock.now.return_value = fixed_time
+            first = document_writer.write_document(content="uno", trace_id="12345678-a", filename="manual.md")
+            second = document_writer.write_document(content="dos", trace_id="12345678-b", filename="manual.md")
+            self.assertEqual(first["document_filename"], "20260501_000000_manual_12345678.md")
+            self.assertEqual(second["document_filename"], "20260501_000000_manual_12345678_2.md")
+            self.assertEqual(Path(first["document_path"]).read_text(encoding="utf-8"), "uno")
+            self.assertEqual(Path(second["document_path"]).read_text(encoding="utf-8"), "dos")
+
     def test_normalize_document_name_neutralizes_path_traversal(self):
         normalized = document_writer._normalize_document_name(filename="../secret.md")
 

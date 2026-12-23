@@ -7,6 +7,15 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 ENV_FILE = REPO_ROOT / ".env"
+DEFAULT_UNCENSORED_ROLEPLAY_MODEL = (
+    "hf.co/mradermacher/Ektome-Qwen3-VL-8Bi-PristinelyUncensored-GGUF:Q4_K_M"
+)
+DEFAULT_UNCENSORED_ANALYZER_MODEL = (
+    "hf.co/mradermacher/gemma-4-E4B-it-uncensored-continued-GGUF:Q8_0"
+)
+DEFAULT_UNCENSORED_ROLEPLAY_MODELS = ",".join(
+    [DEFAULT_UNCENSORED_ROLEPLAY_MODEL, DEFAULT_UNCENSORED_ANALYZER_MODEL]
+)
 
 
 class Settings(BaseSettings):
@@ -20,9 +29,39 @@ class Settings(BaseSettings):
         validation_alias=AliasChoices("BACKEND_URL", "BACKEND_BASE_URL"),
     )
     ollama_base_url: str = "http://127.0.0.1:11434"
-    ollama_model: str = ""
+    ollama_model: str = DEFAULT_UNCENSORED_ROLEPLAY_MODEL
     ollama_timeout_seconds: float = 45.0
     llm_timeout_seconds: float = 60.0
+
+    roleplay_db_path: str = "DB/roleplay.sqlite"
+    rolchat_images_dir: str = "data/roleplay/images"
+    rolchat_image_max_mb: int = Field(default=20, ge=1, le=200)
+    roleplay_model: str = DEFAULT_UNCENSORED_ROLEPLAY_MODEL
+    roleplay_analyzer_model: str = DEFAULT_UNCENSORED_ANALYZER_MODEL
+    roleplay_allowed_models_raw: str = Field(
+        default=DEFAULT_UNCENSORED_ROLEPLAY_MODELS,
+        validation_alias=AliasChoices("ROLEPLAY_ALLOWED_MODELS"),
+    )
+    roleplay_recent_messages: int = Field(default=16, ge=4, le=100)
+    roleplay_memory_limit: int = Field(default=12, ge=1, le=100)
+    roleplay_summary_trigger_tokens: int = Field(default=3000, ge=256, le=100000)
+    roleplay_auto_image: bool = True
+    roleplay_image_frequency: Literal["low", "medium", "high"] = "medium"
+    roleplay_image_cooldown_turns: int = Field(default=3, ge=0, le=100)
+    roleplay_analyzer_timeout_seconds: float = Field(default=45.0, gt=0, le=600)
+
+    comfyui_base_url: str = "http://127.0.0.1:8188"
+    comfyui_timeout_seconds: float = Field(default=180.0, gt=0, le=3600)
+    comfyui_output_dir: str = ""
+    image_runs_path: str = "IMAGE_RUNS"
+    image_default_model: Literal["flux", "sdxl", "anime"] = "flux"
+    image_default_width: int = Field(default=1024, ge=256, le=2048, multiple_of=8)
+    image_default_height: int = Field(default=1024, ge=256, le=2048, multiple_of=8)
+    image_default_steps: int = Field(default=25, ge=1, le=100)
+    image_prompt_model: str = DEFAULT_UNCENSORED_ROLEPLAY_MODEL
+    image_model_flux_checkpoint: str = ""
+    image_model_sdxl_checkpoint: str = ""
+    image_model_anime_checkpoint: str = ""
 
     max_prompt_chars: int = 4000
     max_tokens: int = 512
@@ -79,6 +118,44 @@ class Settings(BaseSettings):
 
     def effective_ollama_timeout_seconds(self) -> float:
         return self.ollama_timeout_seconds
+
+    def effective_roleplay_model(self) -> str | None:
+        configured = self.roleplay_model.strip()
+        return configured or self.effective_ollama_model()
+
+    def effective_roleplay_analyzer_model(self) -> str | None:
+        configured = self.roleplay_analyzer_model.strip()
+        return configured or self.effective_roleplay_model()
+
+    def effective_roleplay_allowed_models(self) -> tuple[str, ...]:
+        return tuple(
+            model
+            for model in (item.strip() for item in self.roleplay_allowed_models_raw.split(","))
+            if model
+        )
+
+    def roleplay_images_path(self) -> Path:
+        configured = Path(self.rolchat_images_dir)
+        return configured if configured.is_absolute() else REPO_ROOT / configured
+
+    def comfyui_api_base_url(self) -> str:
+        return self.comfyui_base_url.rstrip("/")
+
+    def effective_comfyui_timeout_seconds(self) -> float:
+        return self.comfyui_timeout_seconds
+
+    def effective_image_prompt_model(self) -> str | None:
+        configured = self.image_prompt_model.strip()
+        return configured or self.effective_ollama_model()
+
+    def effective_image_checkpoint(self, model: str) -> str | None:
+        checkpoints = {
+            "flux": self.image_model_flux_checkpoint,
+            "sdxl": self.image_model_sdxl_checkpoint,
+            "anime": self.image_model_anime_checkpoint,
+        }
+        configured = checkpoints.get(model, "").strip()
+        return configured or None
 
 
 settings = Settings()

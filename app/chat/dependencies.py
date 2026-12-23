@@ -20,3 +20,4 @@ class ChatDependencies:
     new_trace_id: Callable[[], str]
     settings: Settings
     create_document_tool: Callable[..., Any] | None = None
+    run_image_request: Callable[..., Any] | None = None

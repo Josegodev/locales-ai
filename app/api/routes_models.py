@@ -1,12 +1,14 @@
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException
 
 from app.api.runtime_bridge import main_module
+from app.llm_errors import LLMClientError
 from app.schemas import (
     CONVERSATION_WINDOW_DEFAULT,
     CONVERSATION_WINDOW_MAX,
     CONVERSATION_WINDOW_MIN,
     ChatModelListResponse,
     ChatOptionsResponse,
+    ImageModelListResponse,
     TEMPERATURE_DEFAULT,
     TEMPERATURE_MAX,
     TEMPERATURE_MIN,
@@ -26,7 +28,23 @@ router = APIRouter()
 
 @router.get("/api/models/chat", response_model=ChatModelListResponse)
 def chat_models() -> dict:
-    return {"status": "ok", "items": main_module().list_chat_models()}
+    try:
+        items = main_module().list_chat_models()
+    except LLMClientError as exc:
+        message = {
+            503: "Ollama no está disponible. Comprueba que esté iniciado.",
+            504: "Ollama tardó demasiado en devolver los modelos.",
+        }.get(exc.http_status, "No se pudo leer el catálogo de modelos de Ollama.")
+        raise HTTPException(
+            status_code=exc.http_status,
+            detail={"status": "error", "code": exc.code, "message": message},
+        ) from exc
+    return {"status": "ok", "items": items}
+
+
+@router.get("/api/models/image", response_model=ImageModelListResponse)
+def image_models() -> ImageModelListResponse:
+    return main_module().list_image_models()
 
 
 @router.get("/api/chat/options", response_model=ChatOptionsResponse)

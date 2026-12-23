@@ -1,7 +1,11 @@
 import unittest
 from unittest.mock import patch
 
-from app.llm_client import LLMClientError, resolve_provider_model
+from app import llm_client
+from app.llm_client import LLMClientError, list_chat_models, resolve_provider_model
+
+
+DEFAULT_OLLAMA_MODEL = "hf.co/mradermacher/Ektome-Qwen3-VL-8Bi-PristinelyUncensored-GGUF:Q4_K_M"
 
 
 class ProviderModelResolutionTests(unittest.TestCase):
@@ -24,11 +28,49 @@ class ProviderModelResolutionTests(unittest.TestCase):
         self.assertEqual(model, "gpt-5.5")
 
     def test_ollama_provider_resolves_unique_prefix_match(self):
-        with patch("app.llm_client._list_ollama_models", return_value=["granite4.1:8b", "mistral:latest"]):
+        with patch.object(type(llm_client.settings), "effective_ollama_model", return_value=None), patch(
+            "app.llm_client._list_ollama_models",
+            return_value=["granite4.1:8b", "mistral:latest"],
+        ):
             provider, model = resolve_provider_model("ollama", "granite")
 
         self.assertEqual(provider, "ollama")
         self.assertEqual(model, "granite4.1:8b")
+
+    def test_ollama_provider_uses_configured_default_when_model_is_missing(self):
+        with patch.object(
+            type(llm_client.settings),
+            "effective_ollama_model",
+            return_value=DEFAULT_OLLAMA_MODEL,
+        ):
+            provider, model = resolve_provider_model("ollama", None)
+
+        self.assertEqual(provider, "ollama")
+        self.assertEqual(model, DEFAULT_OLLAMA_MODEL)
+
+    def test_chat_catalog_has_one_ollama_default(self):
+        with patch.object(
+            type(llm_client.settings),
+            "effective_ollama_model",
+            return_value=DEFAULT_OLLAMA_MODEL,
+        ), patch(
+            "app.llm_client._list_ollama_models",
+            return_value=["granite4.1:8b", DEFAULT_OLLAMA_MODEL],
+        ):
+            items = list_chat_models()
+
+        defaults = [item for item in items if item["is_default"]]
+        self.assertEqual(
+            defaults,
+            [
+                {
+                    "provider": "ollama",
+                    "model": DEFAULT_OLLAMA_MODEL,
+                    "label": DEFAULT_OLLAMA_MODEL,
+                    "is_default": True,
+                }
+            ],
+        )
 
 
 if __name__ == "__main__":

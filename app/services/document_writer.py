@@ -1,4 +1,5 @@
-from datetime import datetime
+from datetime import datetime, timezone
+from itertools import count
 from pathlib import Path
 import re
 
@@ -68,14 +69,19 @@ def write_document(
     if len(content) > MAX_DOCUMENT_CHARS:
         content = content[:MAX_DOCUMENT_CHARS]
 
-    timestamp = datetime.utcnow().strftime("%Y%m%d_%H%M%S")
+    timestamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
     safe_name = _normalize_document_name(filename=filename, title=title)
     trace_fragment = _normalize_trace_fragment(trace_id)
-    filename = f"{timestamp}_{safe_name}_{trace_fragment}.md"
-
-    path = DOCUMENTS_DIR / filename
-
-    path.write_text(content, encoding="utf-8")
+    stem = f"{timestamp}_{safe_name}_{trace_fragment}"
+    for index in count(1):
+        filename = f"{stem}.md" if index == 1 else f"{stem}_{index}.md"
+        path = DOCUMENTS_DIR / filename
+        try:
+            with path.open("x", encoding="utf-8") as output:
+                output.write(content)
+        except FileExistsError:
+            continue
+        break
 
     return {
         "status": "ok",

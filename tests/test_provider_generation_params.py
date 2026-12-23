@@ -18,6 +18,19 @@ class _FakeOllamaResponse:
             "eval_count": 20,
         }
 
+    def iter_lines(self, decode_unicode=False):
+        self.decode_unicode = decode_unicode
+        return iter(
+            [
+                '{"message":{"content":"Ho"},"done":false}',
+                '{"message":{"content":"la"},"done":false}',
+                '{"message":{"content":""},"done":true}',
+            ]
+        )
+
+    def close(self):
+        self.closed = True
+
 
 class ProviderGenerationParamsTests(unittest.TestCase):
     def test_ollama_receives_temperature_top_p_and_top_k(self):
@@ -74,6 +87,58 @@ class ProviderGenerationParamsTests(unittest.TestCase):
         self.assertEqual(payload["top_p"], 0.9)
         self.assertNotIn("top_k", payload)
         self.assertIsNone(result["top_k"])
+
+    def test_ollama_stream_reuses_chat_endpoint_and_yields_deltas(self):
+        response = _FakeOllamaResponse()
+        requests_module = SimpleNamespace(
+            post=Mock(return_value=response),
+            exceptions=requests.exceptions,
+        )
+        settings_obj = SimpleNamespace(
+            temperature=0.2,
+            max_tokens=512,
+            ollama_api_base_url=lambda: "http://ollama.local",
+            effective_ollama_timeout_seconds=lambda: 45.0,
+        )
+
+        deltas = list(
+            ollama_client.stream_chat(
+                [{"role": "user", "content": "hola"}],
+                model="model:test",
+                system_prompt="system",
+                requests_module=requests_module,
+                settings_obj=settings_obj,
+            )
+        )
+
+        payload = requests_module.post.call_args.kwargs["json"]
+        self.assertEqual(deltas, ["Ho", "la"])
+        self.assertTrue(payload["stream"])
+        self.assertEqual(payload["messages"][0], {"role": "system", "content": "system"})
+        self.assertTrue(response.closed)
+
+    def test_ollama_structured_output_is_forwarded_to_api(self):
+        requests_module = SimpleNamespace(
+            post=Mock(return_value=_FakeOllamaResponse()),
+            exceptions=requests.exceptions,
+        )
+        settings_obj = SimpleNamespace(
+            temperature=0.2,
+            max_tokens=512,
+            ollama_api_base_url=lambda: "http://ollama.local",
+            effective_ollama_model=lambda: "model:test",
+            effective_ollama_timeout_seconds=lambda: 45.0,
+        )
+        schema = {"type": "object", "properties": {"ok": {"type": "boolean"}}}
+
+        ollama_client.ask_chat(
+            "return json",
+            response_format=schema,
+            requests_module=requests_module,
+            settings_obj=settings_obj,
+        )
+
+        self.assertEqual(requests_module.post.call_args.kwargs["json"]["format"], schema)
 
 
 if __name__ == "__main__":

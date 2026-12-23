@@ -1,3 +1,6 @@
+import json
+from collections.abc import Iterator
+
 import requests
 
 from app.config import settings
@@ -24,7 +27,9 @@ def _selected_model(settings_obj=settings) -> str:
     return settings_obj.effective_ollama_model()
 
 
-def _timeout_seconds(settings_obj=settings) -> float:
+def _timeout_seconds(settings_obj=settings, timeout_seconds: float | None = None) -> float:
+    if timeout_seconds is not None:
+        return timeout_seconds
     return settings_obj.effective_ollama_timeout_seconds()
 
 
@@ -34,7 +39,7 @@ def _error_from_response(response: requests.Response) -> tuple[str, str]:
     except ValueError:
         return "llm_http_error", f"Ollama devolvio HTTP {response.status_code}"
 
-    raw_error = payload.get("error")
+    raw_error = payload.get("error") if isinstance(payload, dict) else None
     if isinstance(raw_error, str):
         error_text = raw_error.strip()
         lowered = error_text.lower()
@@ -71,7 +76,7 @@ def list_models(
     except ValueError as exc:
         raise OllamaClientError("llm_invalid_json", "ollama_invalid_json") from exc
 
-    raw_models = data.get("models")
+    raw_models = data.get("models") if isinstance(data, dict) else None
     if not isinstance(raw_models, list):
         raise OllamaClientError("llm_invalid_json", "ollama_models_invalid")
 
@@ -103,6 +108,8 @@ def ask_chat(
     use_rag: bool | None = None,
     num_predict: int | None = None,
     system_prompt: str | None = None,
+    timeout_seconds: float | None = None,
+    response_format: str | dict | None = None,
     requests_module=requests,
     settings_obj=settings,
 ) -> dict:
@@ -130,12 +137,14 @@ def ask_chat(
         payload["options"]["top_p"] = top_p
     if top_k is not None:
         payload["options"]["top_k"] = top_k
+    if response_format is not None:
+        payload["format"] = response_format
 
     try:
         response = requests_module.post(
             _api_chat_url(settings_obj),
             json=payload,
-            timeout=_timeout_seconds(settings_obj),
+            timeout=_timeout_seconds(settings_obj, timeout_seconds),
         )
     except requests.exceptions.ConnectionError as exc:
         raise OllamaClientError("llm_unavailable", "Ollama no disponible") from exc
@@ -187,3 +196,86 @@ def ask_chat(
         "answer": content.strip(),
         **metrics,
     }
+
+
+def stream_chat(
+    messages: list[dict[str, str]],
+    *,
+    model: str | None = None,
+    temperature: float | None = None,
+    top_p: float | None = None,
+    top_k: int | None = None,
+    num_predict: int | None = None,
+    system_prompt: str | None = None,
+    timeout_seconds: float | None = None,
+    requests_module=requests,
+    settings_obj=settings,
+) -> Iterator[str]:
+    if not isinstance(messages, list) or not messages:
+        raise OllamaClientError("llm_generation_failed", "messages_required")
+    normalized_messages: list[dict[str, str]] = []
+    if system_prompt:
+        normalized_messages.append({"role": "system", "content": system_prompt})
+    for message in messages:
+        role = message.get("role") if isinstance(message, dict) else None
+        content = message.get("content") if isinstance(message, dict) else None
+        if role not in {"user", "assistant"} or not isinstance(content, str) or not content.strip():
+            raise OllamaClientError("llm_generation_failed", "messages_invalid")
+        normalized_messages.append({"role": role, "content": content})
+
+    selected_model = model or _selected_model(settings_obj)
+    selected_temperature = temperature if temperature is not None else settings_obj.temperature
+    selected_num_predict = num_predict if num_predict is not None else settings_obj.max_tokens
+    options: dict[str, int | float] = {
+        "temperature": selected_temperature,
+        "num_predict": selected_num_predict,
+    }
+    if top_p is not None:
+        options["top_p"] = top_p
+    if top_k is not None:
+        options["top_k"] = top_k
+    payload = {
+        "model": selected_model,
+        "messages": normalized_messages,
+        "stream": True,
+        "options": options,
+    }
+
+    try:
+        response = requests_module.post(
+            _api_chat_url(settings_obj),
+            json=payload,
+            stream=True,
+            timeout=_timeout_seconds(settings_obj, timeout_seconds),
+        )
+    except requests.exceptions.ConnectionError as exc:
+        raise OllamaClientError("llm_unavailable", "Ollama no disponible") from exc
+    except requests.exceptions.Timeout as exc:
+        raise OllamaClientError("llm_timeout", "Ollama ha agotado el tiempo de respuesta") from exc
+    except requests.exceptions.RequestException as exc:
+        raise OllamaClientError("llm_http_error", str(exc)) from exc
+
+    if response.status_code != 200:
+        code, error_message = _error_from_response(response)
+        raise OllamaClientError(code, error_message)
+
+    try:
+        for line in response.iter_lines(decode_unicode=True):
+            if not line:
+                continue
+            try:
+                data = json.loads(line)
+            except (TypeError, json.JSONDecodeError) as exc:
+                raise OllamaClientError("llm_invalid_json", "ollama_stream_invalid_json") from exc
+            raw_error = data.get("error") if isinstance(data, dict) else None
+            if isinstance(raw_error, str) and raw_error.strip():
+                raise OllamaClientError("llm_http_error", raw_error.strip())
+            content = data.get("message", {}).get("content") if isinstance(data, dict) else None
+            if isinstance(content, str) and content:
+                yield content
+    except requests.exceptions.Timeout as exc:
+        raise OllamaClientError("llm_timeout", "Ollama ha agotado el tiempo de respuesta") from exc
+    except requests.exceptions.RequestException as exc:
+        raise OllamaClientError("llm_http_error", str(exc)) from exc
+    finally:
+        response.close()

@@ -1,7 +1,7 @@
 import math
 import uuid
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -23,6 +23,43 @@ RETRIEVAL_TOP_K_MAX = 10
 CONVERSATION_WINDOW_DEFAULT = 0
 CONVERSATION_WINDOW_MIN = 0
 CONVERSATION_WINDOW_MAX = 20
+IMAGE_DIMENSION_MIN = 256
+IMAGE_DIMENSION_MAX = 2048
+IMAGE_STEPS_MIN = 1
+IMAGE_STEPS_MAX = 100
+IMAGE_CFG_MIN = 0.0
+IMAGE_CFG_MAX = 30.0
+IMAGE_SEED_MAX = 2**63 - 1
+IMAGE_SAMPLERS = frozenset(
+    {
+        "ddpm",
+        "dpm_2",
+        "dpm_2_ancestral",
+        "dpm_adaptive",
+        "dpm_fast",
+        "dpmpp_2m",
+        "dpmpp_2m_sde",
+        "dpmpp_2s_ancestral",
+        "dpmpp_3m_sde",
+        "dpmpp_sde",
+        "euler",
+        "euler_ancestral",
+        "heun",
+        "lcm",
+        "lms",
+    }
+)
+IMAGE_SCHEDULERS = frozenset(
+    {
+        "beta",
+        "ddim_uniform",
+        "exponential",
+        "karras",
+        "normal",
+        "sgm_uniform",
+        "simple",
+    }
+)
 
 
 def normalize_temperature(value: Any, default: float = TEMPERATURE_DEFAULT) -> float:
@@ -225,6 +262,10 @@ class ChatResponse(BaseModel):
     use_rag: bool = True
     answer: str
     latency_ms: int
+    content_type: Literal["text", "image"] = "text"
+    image_url: str | None = None
+    image_filename: str | None = None
+    image_generation_time_seconds: float | None = None
     retrieval_status: str | None = None
     answer_mode: str | None = None
     query_original: str | None = None
@@ -277,6 +318,123 @@ class ChatModelOption(BaseModel):
     model: str
     label: str
     is_default: bool = False
+
+
+class ImageGenerationRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    prompt: str = Field(min_length=1, max_length=4000)
+    negative_prompt: str | None = Field(default=None, max_length=4000)
+    provider: Literal["comfyui"] = "comfyui"
+    model: Literal["flux", "sdxl", "anime"] | None = None
+    width: int | None = Field(
+        default=None,
+        ge=IMAGE_DIMENSION_MIN,
+        le=IMAGE_DIMENSION_MAX,
+        multiple_of=8,
+        strict=True,
+    )
+    height: int | None = Field(
+        default=None,
+        ge=IMAGE_DIMENSION_MIN,
+        le=IMAGE_DIMENSION_MAX,
+        multiple_of=8,
+        strict=True,
+    )
+    steps: int | None = Field(
+        default=None,
+        ge=IMAGE_STEPS_MIN,
+        le=IMAGE_STEPS_MAX,
+        strict=True,
+    )
+    cfg: float | None = Field(default=None, ge=IMAGE_CFG_MIN, le=IMAGE_CFG_MAX)
+    seed: int | None = Field(default=None, ge=0, le=IMAGE_SEED_MAX, strict=True)
+    sampler: str | None = Field(default=None, min_length=1, max_length=64)
+    scheduler: str | None = Field(default=None, min_length=1, max_length=64)
+
+    @field_validator("prompt")
+    @classmethod
+    def validate_prompt(cls, value: str) -> str:
+        prompt = value.strip()
+        if not prompt:
+            raise ValueError("image_prompt_required")
+        return prompt
+
+    @field_validator("negative_prompt")
+    @classmethod
+    def validate_negative_prompt(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        prompt = value.strip()
+        return prompt or None
+
+    @field_validator("cfg")
+    @classmethod
+    def validate_cfg(cls, value: float | None) -> float | None:
+        if value is None:
+            return None
+        if isinstance(value, bool) or not math.isfinite(value):
+            raise ValueError("image_cfg_invalid")
+        return value
+
+    @field_validator("sampler")
+    @classmethod
+    def validate_sampler(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        sampler = value.strip().lower()
+        if sampler not in IMAGE_SAMPLERS:
+            raise ValueError("image_sampler_invalid")
+        return sampler
+
+    @field_validator("scheduler")
+    @classmethod
+    def validate_scheduler(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        scheduler = value.strip().lower()
+        if scheduler not in IMAGE_SCHEDULERS:
+            raise ValueError("image_scheduler_invalid")
+        return scheduler
+
+
+class ImageGenerationResponse(BaseModel):
+    trace_id: str
+    status: Literal["completed", "error"]
+    provider: Literal["comfyui"]
+    model: Literal["flux", "sdxl", "anime"]
+    image_filename: str | None = None
+    seed: int
+    width: int
+    height: int
+    steps: int
+    generation_time_seconds: float
+    error_code: str | None = None
+    error_message: str | None = None
+
+
+class ImageModelOption(BaseModel):
+    provider: Literal["comfyui"] = "comfyui"
+    model: Literal["flux", "sdxl", "anime"]
+    label: str
+    checkpoint: str | None = None
+    configured: bool
+    available: bool | None = None
+    is_default: bool = False
+
+
+class ImageModelListResponse(BaseModel):
+    status: Literal["ok", "unavailable"]
+    items: list[ImageModelOption] = Field(default_factory=list)
+    error_code: str | None = None
+    error_message: str | None = None
+
+
+class ImageHealthResponse(BaseModel):
+    status: Literal["ok", "unavailable"]
+    provider: Literal["comfyui"] = "comfyui"
+    error_code: str | None = None
+    error_message: str | None = None
 
 
 class ChatModelListResponse(BaseModel):
@@ -353,6 +511,10 @@ class ChatRunResponse(BaseModel):
     endpoint: str | None = None
     input: str | None = None
     response: str | None = None
+    content_type: str | None = None
+    image_trace_id: str | None = None
+    image_filename: str | None = None
+    image_generation_time_seconds: float | None = None
     provider: str | None = None
     requested_model: str | None = None
     model: str | None = None

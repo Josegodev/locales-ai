@@ -221,6 +221,10 @@ class ChatRunRecord(BaseModel):
     endpoint: str = CHAT_RUN_ENDPOINT
     input: str
     response: str | None = None
+    content_type: str | None = None
+    image_trace_id: str | None = None
+    image_filename: str | None = None
+    image_generation_time_seconds: float | None = None
     model: str | None = None
     provider: str | None = None
     requested_model: str | None = None
@@ -310,6 +314,10 @@ def normalize_chat_run_record(record: dict[str, Any]) -> ChatRunRecord:
         "endpoint": _normalize_endpoint(record.get("endpoint")),
         "input": _nullable_str(record.get("input")) or "",
         "response": _nullable_str(record.get("response")),
+        "content_type": _nullable_str(record.get("content_type")),
+        "image_trace_id": _nullable_str(record.get("image_trace_id")),
+        "image_filename": _nullable_str(record.get("image_filename")),
+        "image_generation_time_seconds": _nullable_number(record.get("image_generation_time_seconds")),
         "model": _nullable_str(record.get("model")),
         "provider": _nullable_str(record.get("provider")),
         "requested_model": _nullable_str(record.get("requested_model")),
@@ -506,6 +514,10 @@ def write_chat_run(**kwargs: Any) -> Path:
         endpoint=_normalize_endpoint(kwargs.get("endpoint")),
         input=kwargs.get("input_text") or "",
         response=kwargs.get("response_text"),
+        content_type=_nullable_str(kwargs.get("content_type")),
+        image_trace_id=_nullable_str(kwargs.get("image_trace_id")),
+        image_filename=_nullable_str(kwargs.get("image_filename")),
+        image_generation_time_seconds=_nullable_number(kwargs.get("image_generation_time_seconds")),
         provider=kwargs.get("provider"),
         model=kwargs.get("model"),
         requested_model=kwargs.get("requested_model"),

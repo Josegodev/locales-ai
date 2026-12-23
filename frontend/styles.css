@@ -126,10 +126,16 @@ pre,
   text-transform: uppercase;
 }
 
-.runtime-pills span {
+.runtime-pills span,
+.runtime-pills a {
   border: 1px solid var(--line);
   background: var(--panel);
   padding: 8px 10px;
+}
+
+.runtime-pills a:hover {
+  border-color: var(--primary);
+  color: var(--primary);
 }
 
 main {
@@ -384,6 +390,17 @@ button,
   margin: 0;
   line-height: 1.65;
   white-space: pre-wrap;
+}
+
+.chat-generated-image {
+  display: block;
+  width: auto;
+  max-width: min(100%, 768px);
+  height: auto;
+  margin-top: 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel);
 }
 
 .chat-label {
