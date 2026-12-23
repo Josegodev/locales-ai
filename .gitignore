@@ -1,94 +1,84 @@
-# Python
+# Python and build tools
 __pycache__/
-*.pyc
-*.pyo
-*.pyd
+*.py[cod]
 .venv/
 venv/
-
-# Environment
-.env
-
-# SQLite / local DB
-*.sqlite
-*.db
-
-# Logs
-*.log
-
-# VSCode
-.vscode/
-
-# OS
-.DS_Store
-
-# Build
-dist/
-build/
-
-# Runtime generated docs
-TELEGRAM_DOCS/
-
-# Model/cache
-models/
-cache/
-
-# pytest
 .pytest_cache/
-
-# coverage
+.ruff_cache/
+.mypy_cache/
 .coverage
 htmlcov/
+dist/
+build/
+*.egg-info/
 
-# local artifacts
-artifacts/
-
-# Runtime logs
-logs/telegram_runs/
-
-# Eval artifacts
-evals/runs/
-evals/archive/
-
-# Python
-__pycache__/
-*.pyc
-.venv/
-
-# Local env
+# Machine settings and credentials
 .env
+*.env
+.env.*
+!.env.example
+!.env.dev.example
+secrets/
+tokens/
+.vscode/
+.obsidian/
+.continue/
+.codex/
+.DS_Store
+/Sin título.base
+/Sin título.canvas
+/null
 
-logs/
-logs/telegram_runs/
-evals/runs/
-*.jsonl
-
-# Local env
-.env
-.venv/
-__pycache__/
-*.pyc
-
-# Local RAG databases and backups
-DB/chunks/*.sqlite
+# Local databases, documents and imports
+*.sqlite
+*.sqlite3
+*.db
 DB/chunks/*.sqlite.*
-DB/chunks/*.db
 DB/chunks/*.db.*
 DB/chunks/*.bak*
 DB/chunks/pdf/
 DB/chunks/pdf metidos/
 DB/chunks/markdown/
-
-# Telegram/runtime traces
-DB/conversations/telegram/runs/
-
-# Local chat runtime artifacts
-CHAT_RUNS/chat_run_*.json
-outputs/documents/
-
+DB/**/*.pdf
+DB/*.txt
+DB/chunks/*.txt
+DB/config.json
+DB/conversations/
+TELEGRAM_DOCS/
 archivo.txt
-.env
+
+# Generated outputs and local model files
+*.log
+*.jsonl
+logs/
+artifacts/
+evals/runs/
+evals/archive/
+CHAT_RUNS/
+IMAGE_RUNS/
+outputs/
+data/roleplay/images/
+models/
+cache/
+
+
+# Private state, SQLite sidecars and filesystem copies
+*.db-*
+*.db.*
+*.sqlite-*
+*.sqlite.*
+*.sqlite3-*
+*.sqlite3.*
+*.bak
+*.original
+*.pem
+*.key
+*.pdf
 *.env
-.env.*
-secrets/
-tokens/
+
+/data/
+/DB/profiles/
+/analysis_results.md
+/docs/git_identity_check.md
+/docs_map/inventory/
+/frontend/auditoria.txt
