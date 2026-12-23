@@ -1,0 +1,80 @@
+name: LOCALES checks
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      nucleo_sha:
+        description: Optional full commit SHA of a compatible NUCLEO revision for the editing demo
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements*.txt
+      - run: python -m pip install -r requirements-dev.txt
+      - run: python -m pip check
+      - run: python -m ruff check .
+      - run: bash -n scripts/locales-run && bash -n scripts/nucleochat
+      - run: python -m compileall -q app DB examples rag_service scripts tests
+      - run: python -c "from app.main import app; import desktop_app, nucleo_client, rag_service.main, examples.demo_locales"
+      - run: python -m pytest -q
+      - name: Check packaged API
+        run: |
+          docker build -t locales-ci .
+          cid=$(docker run -d --network none locales-ci)
+          trap 'docker rm -f "$cid"' EXIT
+          for i in {1..20}; do
+            if docker exec "$cid" python -c "from urllib.request import urlopen; import json; assert json.load(urlopen('http://127.0.0.1:8000/health', timeout=2)) == {'status':'ok'}"; then
+              exit 0
+            fi
+            sleep 1
+          done
+          docker logs "$cid"
+          exit 1
+
+  supervised-edit:
+    if: github.event_name == 'workflow_dispatch' && inputs.nucleo_sha != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Require an explicit NUCLEO revision
+        env:
+          NUCLEO_SHA: ${{ inputs.nucleo_sha }}
+        run: '[[ "$NUCLEO_SHA" =~ ^[0-9a-f]{40}$ ]]'
+      - uses: actions/checkout@v4
+        with:
+          path: LOCALES
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: Josegodev/nucleo-runtime
+          ref: ${{ inputs.nucleo_sha }}
+          path: NUCLEO
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install independent environments
+        run: |
+          for repo in LOCALES NUCLEO; do
+            python -m venv "$repo/.venv"
+            "$repo/.venv/bin/python" -m pip install -r "$repo/requirements.txt"
+          done
+      - name: Verify the supervised editing demo without inference
+        working-directory: LOCALES
+        run: .venv/bin/python -B -m examples.demo_locales
