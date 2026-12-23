@@ -10,6 +10,10 @@ COPY requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
 
 COPY app ./app
+COPY DB/chunks/document_context.py ./DB/chunks/
+COPY DB/schemas/roleplay.sql ./DB/schemas/
+COPY evals/cases/chat_cases.json ./evals/cases/
+COPY evals/baselines/chat_baseline.json ./evals/baselines/
 
 EXPOSE 8000
 

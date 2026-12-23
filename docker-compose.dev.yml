@@ -26,7 +26,7 @@ services:
       - --reload-exclude
       - DB/chunks/documents.sqlite
     ports:
-      - "8001:8001"
+      - "127.0.0.1:8001:8001"
     volumes:
       - .:/app
       - ./DB:/app/DB
@@ -59,6 +59,7 @@ services:
       USE_REMOTE_RAG: "true"
       RAG_SERVICE_URL: http://rag:8001
       OLLAMA_BASE_URL: http://host.docker.internal:11434
+      COMFYUI_BASE_URL: http://host.docker.internal:8188
     extra_hosts:
       - "host.docker.internal:host-gateway"
     command:
@@ -78,13 +79,15 @@ services:
       - --reload-exclude
       - DB/chunks/documents.sqlite
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     volumes:
       - .:/app
       - ./DB:/app/DB
       - ./outputs:/app/outputs
       - ./evals:/app/evals
       - ./CHAT_RUNS:/app/CHAT_RUNS
+      - ./IMAGE_RUNS:/app/IMAGE_RUNS
+      - ./data/roleplay/images:/app/data/roleplay/images
     depends_on:
       rag:
         condition: service_healthy
@@ -112,7 +115,7 @@ services:
       - --directory
       - /app/frontend
     ports:
-      - "3000:3000"
+      - "127.0.0.1:3000:3000"
     volumes:
       - .:/app
     depends_on:
