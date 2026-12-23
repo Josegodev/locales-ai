@@ -21,13 +21,10 @@ En ambos casos, el objetivo es devolver contexto documental auditable antes de g
 - PDFs detectados:
   - `DB/chunks/pdf/`
   - `DB/chunks/pdf metidos/`
-- Markdown adicional detectado:
-  - `DB/chunks/identity_nucleo_jose.md`
 
 ### Otras fuentes relacionadas
 
-- `scripts/ingest_nucleo_md.py` parece cargar Markdown externo a SQLite.
-- Esa ruta usa `MD_DIR = /home/user/NUCLEO/docs`, por lo que su integración exacta con este repo requiere revisión manual.
+`scripts/ingest_nucleo_md.py` importa Markdown desde `../NUCLEO/docs` hacia la base existente de LOCALES en `DB/chunks/documents.sqlite`. La prueba de ingestión usa datos temporales.
 
 ## Cómo parece hacerse la recuperación
 

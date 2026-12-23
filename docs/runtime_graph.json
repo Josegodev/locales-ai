@@ -460,7 +460,7 @@
       "target": "endpoint:POST /rag/query",
       "confidence": "high",
       "evidence_type": "inferred_from_docs",
-      "evidence": "app/rag_service/main.py: @app.post(\"/rag/query\"); docs/RAG_AND_EVIDENCE.md describe ese contrato."
+      "evidence": "rag_service/main.py: @app.post(\"/rag/query\"); docs/RAG_AND_EVIDENCE.md describe ese contrato."
     },
     {
       "source": "rag_service/main.py",

@@ -10,6 +10,12 @@ El repositorio soporta ejecución local principalmente del backend `FastAPI`, co
 - frontend estático separado;
 - persistencia local de runs y documentos.
 
+## Escritorio Linux
+
+Con Ollama activo, `locales-run` abre el [chat de escritorio](../README.md#aplicación-de-escritorio-linux).
+Reserva el puerto 8000 para LOCALES y el 8001 para el servicio opcional LocalEsp.
+Si ejecutas NUCLEO al mismo tiempo, utiliza un puerto libre distinto para su API.
+
 ## Arranque del backend principal
 
 ### Comando verificado en el repo
@@ -100,7 +106,7 @@ No se ha detectado `package.json`, así que no se puede afirmar aquí un comando
 ### Lo que sí se puede afirmar
 
 - La imagen ejecuta `uvicorn app.main:app --host 0.0.0.0 --port 8000`.
-- `docker-compose.yml` publica `8000:8000`.
+- `docker-compose.yml` publica `127.0.0.1:8000:8000`.
 - `docker-compose.yml` monta:
   - `./logs:/app/logs`
   - `./DB:/app/DB`
@@ -118,17 +124,14 @@ No se ha detectado `package.json`, así que no se puede afirmar aquí un comando
 - `CHAT_AUTH_MODE=local_open` es útil en desarrollo.
 - Es peligroso si el backend se expone fuera de máquina o LAN controlada.
 
-### Drift en ruta de runs
+### Directorio de registros
 
-- `.env.example` usa `CHAT_RUNS_PATH=data/chat_runs.jsonl`.
-- La implementación actual persiste y carga runs como directorio con archivos JSON.
+`CHAT_RUNS_PATH=CHAT_RUNS` guarda un JSON por ejecución. Consulta las
+[reglas de resolución](OBSERVABILITY.md#ruta-configurada-de-runs) antes de usar una ruta heredada.
 
-### Dependencia implícita de `DB/` en Docker
+### Código y datos de recuperación en Docker
 
-- `Dockerfile` copia `app/`, pero no copia `DB/`.
-- El runtime importa `DB.chunks.document_context`.
-- En `docker-compose.yml` esto se compensa con un volumen `./DB:/app/DB`.
-- Fuera de compose, la imagen por sí sola podría no tener todo lo necesario.
+La imagen incluye el módulo de recuperación, el esquema de RolChat y los casos de evaluación. Puede arrancar sin el volumen de datos. Para recuperar documentos reales hace falta una base poblada o un servicio RAG. El montaje de `./DB` oculta los archivos de esa ruta incluidos en la imagen. Usa un checkout completo al ejecutar Compose.
 
 ### Dependencia externa de Ollama o OpenAI
 

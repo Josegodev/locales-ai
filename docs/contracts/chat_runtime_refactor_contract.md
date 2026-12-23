@@ -2,28 +2,25 @@
 
 ## Purpose
 
-NUCLEO se reduce temporalmente a un runtime chat-only porque el unico camino confirmado como operativo con RAG es:
-
-Frontend -> `POST /chat` -> FastAPI -> retrieval RAG -> provider/modelo local -> respuesta estructurada JSON.
-
-El objetivo de esta reduccion es bajar entropia, cerrar contratos y dejar una base reproducible antes de reabrir integraciones legacy.
+Este contrato describe el chat de LOCALES. La API de agentes de NUCLEO tiene su propio contrato en el repositorio hermano.
 
 ## Supported runtime path
 
 Frontend
   -> `POST /chat`
   -> FastAPI
-  -> RAG retrieval
+  -> RAG retrieval (optional)
   -> model/provider call
   -> structured response
 
 Contrato operativo esperado:
 
-- el frontend envia `message` y `use_rag`, y puede enviar `provider`, `model`, `temperature`, `max_tokens`, `top_k` y `trace_id`
+- el cliente debe enviar `message` y `model`. Si falta el modelo, la ejecución responde `400 model_required`
+- `use_rag`, `provider`, `temperature`, `max_tokens`, `top_p`, `top_k` y `trace_id` son opcionales
 - FastAPI valida el request con `ChatRequest`
-- el backend ejecuta retrieval local o remoto segun configuracion
+- si se solicita búsqueda documental, el backend consulta documentos locales o remotos según la configuración
 - el backend llama al provider/modelo ya soportado
-- el backend devuelve `ChatResponse` con metadatos de retrieval, latencia y tokens cuando existen
+- el backend devuelve `ChatResponse` con metadatos de búsqueda y latencia
 
 ## Explicitly removed from active runtime
 
@@ -67,7 +64,7 @@ Capacidades concretas preservadas en `ChatResponse`:
 - `document_ids`
 - `source_filenames`
 - `warnings`
-- metricas de tokens cuando el provider las entrega
+- contadores opcionales `prompt_eval_count` y `eval_count` según el proveedor
 
 ## Future evals direction
 
@@ -108,7 +105,7 @@ Contrato propuesto para `EvalRun`:
 
 ## Chat eval foundation
 
-Cada llamada real a `POST /chat` persiste un artefacto JSON independiente en el directorio configurado por `CHAT_RUNS_DIR` / `CHAT_RUNS_PATH`.
+Una vez dentro del motor del chat, `persist_trace=True` activa por defecto el intento de guardar un JSON por ejecución, incluidos los errores controlados. La validación previa puede rechazar peticiones antes de llegar al motor. Un fallo de escritura se registra sin invalidar la respuesta. Consulta la [ruta de los registros](../OBSERVABILITY.md#ruta-configurada-de-runs).
 
 El contrato activo de proyeccion de runs es:
 
@@ -163,7 +160,7 @@ Variables minimas del backend:
 - `CHAT_AUTH_MODE=local_open`
 - `CHAT_RUNS_PATH=CHAT_RUNS`
 - `OLLAMA_BASE_URL=http://127.0.0.1:11434`
-- `DOCUMENTS_DB_PATH=/home/user/LOCALES/DB/chunks/documents.sqlite`
+- `DOCUMENTS_DB_PATH=DB/chunks/documents.sqlite`
 - `USE_REMOTE_RAG=false`
 
 Variables opcionales:

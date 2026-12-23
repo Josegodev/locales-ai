@@ -7,6 +7,7 @@ La validación real se hace en `app/llm_client.py`.
 ## Reglas
 
 - default `provider=ollama`
+- default `model=hf.co/mradermacher/Ektome-Qwen3-VL-8Bi-PristinelyUncensored-GGUF:Q4_K_M`
 - `provider=ollama` no acepta `gpt-*`
 - `provider=openai` no acepta modelos no OpenAI
 - `provider` desconocido falla

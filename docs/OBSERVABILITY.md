@@ -151,17 +151,21 @@ Esto es útil, pero hoy es inferido, no persistido explícitamente desde el runt
 
 ### Ruta configurada de runs
 
-- `.env.example` usa `CHAT_RUNS_PATH=data/chat_runs.jsonl`.
-- El cargador real de runs opera como directorio de JSON por archivo.
-- Esto es un riesgo directo de configuración ambigua.
+`app/observability/chat_runs.py` guarda un JSON por ejecución. Los ejemplos
+usan `CHAT_RUNS_PATH=CHAT_RUNS`. Entre las variables de entorno tiene prioridad
+`CHAT_RUNS_DIR`, seguida de `CHAT_RUNS_PATH` y los nombres heredados `CHAT_RUNS`
+y `CHAT_TRACE_PATH`. Las rutas relativas parten de la raíz del proyecto. Si
+la ruta acaba en `.json` o `.jsonl`, se quita la extensión para obtener el
+directorio. Los informes de evaluación se guardan aparte, en `evals/runs/`.
 
-## Recomendaciones mínimas de hardening
+Si falla la escritura, el evento `fastapi.chat.trace.persist_failed` permite
+diagnosticarlo. Una respuesta de chat correcta puede llegar al cliente incluso
+cuando el registro no se ha podido guardar.
 
-1. Persistir explícitamente `observability_level` desde el runtime.
-2. Cerrar un único almacén canónico para runs/traces.
-3. Unificar `created_at` y `timestamp`.
-4. Documentar oficialmente qué campos son obligatorios en un run exitoso y en uno fallido.
-5. Añadir un campo explícito para `response_source` o equivalente si en el futuro hay tools o planner.
+## Recomendaciones de mantenimiento
+
+1. Documentar la disponibilidad de métricas por proveedor.
+2. Conservar la compatibilidad con los registros que usan `created_at` o `timestamp`.
 
 ## Relacionado
 

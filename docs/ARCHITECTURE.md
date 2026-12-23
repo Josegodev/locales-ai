@@ -177,12 +177,12 @@ flowchart LR
 
 - Conviven `GET /api/chat/runs` y `GET /api/chat-runs`; es una zona clara de drift funcional.
 - Existe `app/observability/chat_trace.py`, pero los routers inspeccionados de traces cargan runs desde `app.observability.chat_runs`.
-- `.env.example` sugiere `CHAT_RUNS_PATH=data/chat_runs.jsonl`, pero el cargador actual de runs opera como directorio de JSON por archivo, no como JSONL.
+- El almacén operativo es `app/observability/chat_runs.py`. [Configuración del directorio de registros](OBSERVABILITY.md#ruta-configurada-de-runs).
 
 ## Estado actual
 
 - Arquitectura principal: monolito operativo con separaciones internas parciales.
-- Estado de evolución: hardening, no expansión arquitectónica.
+- [Endurecimiento verificado del flujo local](AGENTIC_EVOLUTION.md#cierre-del-flujo-local).
 - Evolución razonable: extraer más claramente runtime, contratos y observabilidad sin cambiar `POST /chat`.
 
 ## Relacionado

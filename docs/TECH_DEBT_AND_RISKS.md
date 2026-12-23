@@ -28,14 +28,6 @@
 - Propuesta mínima de mejora: declarar uno como canónico y documentar el otro como compatibilidad.
 - Riesgo de tocarlo: medio.
 
-### Drift entre run store y `.env.example`
-
-- Descripción: la configuración de ejemplo usa `CHAT_RUNS_PATH=data/chat_runs.jsonl`, pero la implementación opera con directorios de JSON por archivo.
-- Evidencia: `.env.example`, `app/observability/chat_runs.py`
-- Impacto: configuración engañosa y carga/persistencia ambiguas.
-- Propuesta mínima de mejora: corregir la documentación/config de ejemplo.
-- Riesgo de tocarlo: bajo.
-
 ## Observabilidad
 
 ### Ambigüedad entre runs y traces
@@ -104,21 +96,9 @@
 
 ## Configuración
 
-### Docker depende de volumen para que exista `DB/`
+### Dependencias locales de los documentos
 
-- Descripción: el runtime importa `DB/`, pero `Dockerfile` no lo copia.
-- Evidencia: `Dockerfile`, `app/main.py`, `docker-compose.yml`
-- Impacto: la imagen aislada puede no ser autoportante.
-- Propuesta mínima de mejora: documentar que compose es la vía soportada o copiar lo necesario explícitamente.
-- Riesgo de tocarlo: medio.
-
-### Script con ruta absoluta externa
-
-- Descripción: `scripts/ingest_nucleo_md.py` apunta a `/home/user/NUCLEO/docs`.
-- Evidencia: `scripts/ingest_nucleo_md.py`
-- Impacto: baja reproducibilidad fuera de la máquina original.
-- Propuesta mínima de mejora: parametrizar la ruta por variable o CLI.
-- Riesgo de tocarlo: bajo.
+La imagen ya incluye el código necesario para iniciar la API sin montar `DB/`. Los datos de recuperación siguen siendo locales. El script `scripts/ingest_nucleo_md.py` busca la carpeta `docs` del repositorio hermano NUCLEO y una base existente en `DB/chunks/documents.sqlite`. El uso de otro directorio de datos requiere revisar esa ruta.
 
 ## Coste operacional
 

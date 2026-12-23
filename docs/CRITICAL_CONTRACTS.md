@@ -51,10 +51,10 @@ La request pública se valida con `ChatRequest` en `app/schemas.py`.
 | `provider` | `str \| None` | No | `None` | Sin validador específico en schema |
 | `model` | `str \| None` | No en schema | `None` | Obligatorio más tarde en runtime |
 | `max_tokens` | `int \| None` | No | `None` | `ge=1`, `le=2048` |
-| `temperature` | `float \| None` | No | `None` | `normalize_temperature`, rango `0.0..1.5` |
+| `temperature` | `float \| None` | No | `0.2` al validar | `normalize_temperature`, rango `0.0..1.5` |
 | `top_p` | `float \| None` | No | `None` | `normalize_top_p`, rango `0.0..1.0` |
 | `use_rag` | `bool \| None` | No | `True` | Sin validador adicional |
-| `top_k` | `int \| None` | No | `3` | `ge=1`, `le=10` |
+| `top_k` | `int \| None` | No | `None` | `ge=1`, `le=200` |
 | `trace_id` | `str \| None` | No | `None` | UUID con o sin guiones, longitud `32..36` |
 | `user_id` | `int \| None` | No | `None` | Sin validación adicional |
 | `chat_id` | `int \| None` | No | `None` | Sin validación adicional |
@@ -63,6 +63,8 @@ La request pública se valida con `ChatRequest` en `app/schemas.py`.
 | `active_document_title` | `str \| None` | No | `None` | `min_length=1`, `max_length=255` |
 | `active_corpus` | `str \| None` | No | `None` | `min_length=1`, `max_length=64` |
 | `last_source_intent` | `str \| None` | No | `None` | `min_length=1`, `max_length=64` |
+| `conversation_id` | `str \| None` | No | `None` | Longitud `32..36` |
+| `conversation_window` | `int` | No | `0` | `ge=0`, `le=20` |
 
 #### Defaults efectivos en runtime
 
@@ -70,17 +72,20 @@ En `app/chat_runtime.py`, además del schema, se aplican estos defaults operativ
 
 - `trace_id = request.trace_id or new_trace_id()`
 - `provider = request.provider or "ollama"`
-- `temperature = request.temperature or TEMPERATURE_DEFAULT`
+- `temperature` conserva `0.0` cuando se envía explícitamente. En ausencia de valor se usa `0.2`.
 - `effective_max_tokens = request.max_tokens or settings.max_tokens`
 - `use_rag = True if request.use_rag is None else bool(request.use_rag)`
-- `top_k = request.top_k or 3`
+- `top_p` usa `0.9` si se omite.
+- Si se omite `top_k`, la generación usa `40` y la búsqueda documental usa `3`. Si se envía, la generación recibe el valor pedido y la búsqueda usa `min(top_k, 10)`.
 
 ### Errores esperados
 
 #### Antes de entrar al runtime
 
 - `422` si el payload no cumple `ChatRequest`
-- `403` si falla `require_chat_access(...)`
+- `403` para el chat desactivado
+- `401` si el token requerido está ausente o es incorrecto
+- `500` si el servidor exige un token sin tenerlo configurado
 
 #### Dentro del runtime
 
@@ -89,6 +94,7 @@ En `app/chat_runtime.py`, además del schema, se aplican estos defaults operativ
 - `401` si OpenAI no tiene API key válida
 - `404` si el modelo no está disponible
 - `429` si OpenAI devuelve rate limit
+- `502` ante una respuesta de proveedor vacía o inválida
 - `503` si el proveedor no está disponible
 - `504` si el proveedor agota timeout
 - `500` con `code="chat_internal_error"` en errores no controlados
@@ -638,21 +644,33 @@ Observado en tests:
 
 ## 9. Checklist de hardening
 
-- [ ] Mantener compatibilidad estructural de `ChatRequest`.
-- [ ] Mantener compatibilidad estructural de `ChatResponse`.
-- [ ] No perder `trace_id` cuando falte en request.
-- [ ] Mantener `retrieval_status` con vocabulario público estable.
-- [ ] Mantener `chunk_ids` en respuestas con evidencia y limpiarlos en safe refusal.
-- [ ] Mantener `source_filenames` en respuestas documentales y safe refusal.
-- [ ] Mantener `latency_ms` en toda respuesta exitosa.
-- [ ] No romper el mapeo actual de errores HTTP esperados.
-- [ ] Preservar el contrato de `invalid_provider_model_pair`.
-- [ ] Preservar el contrato de `model_required`.
-- [ ] No romper la degradación controlada del RAG remoto a `NO_EVIDENCE_FOR_ANSWER`.
-- [ ] Mantener la persistencia de runs aunque la respuesta pública no incluya todas las métricas.
-- [ ] Preservar tests existentes que parchean `app.main`.
-- [ ] No romper tests que parchean `app.chat_runtime.create_document_tool`.
-- [ ] No asumir que OpenAI y Ollama ofrecen la misma granularidad métrica.
+- [x] Mantener compatibilidad estructural de `ChatRequest`.
+- [x] Mantener compatibilidad estructural de `ChatResponse`.
+- [x] No perder `trace_id` cuando falte en request.
+- [x] Mantener `retrieval_status` con vocabulario público estable.
+- [x] Mantener `chunk_ids` en respuestas con evidencia y limpiarlos en safe refusal.
+- [x] Conservar `source_filenames` con evidencia y devolver `[]` en `safe_refusal`.
+- [x] Mantener `latency_ms` en toda respuesta exitosa.
+- [x] No romper el mapeo actual de errores HTTP esperados.
+- [x] Preservar el contrato de `invalid_provider_model_pair`.
+- [x] Preservar el contrato de `model_required`.
+- [x] No romper la degradación controlada del RAG remoto a `NO_EVIDENCE_FOR_ANSWER`.
+- [x] Mantener la persistencia de runs aunque la respuesta pública no incluya todas las métricas.
+- [x] Preservar tests existentes que parchean `app.main`.
+- [x] No romper tests que parchean `app.chat_runtime.create_document_tool`.
+- [x] No asumir que OpenAI y Ollama ofrecen la misma granularidad métrica.
+
+Pruebas que respaldan el cierre local
+
+| Qué se comprueba | Pruebas dentro de `tests/` |
+| --- | --- |
+| Solicitudes, respuestas, latencia y valores de generación | `test_schemas_contract.py`, `test_chat_contract.py`, `test_chat_temperature_contract.py` |
+| Modelo obligatorio, proveedor, errores y acceso | `test_provider_model_resolution.py`, `test_chat_only_runtime.py`, `test_dev_token_auth.py` |
+| Evidencia, fuentes, rechazo de respuestas sin respaldo y caída remota simulada | `test_chat_retrieval.py`, `test_rag_no_evidence_contract.py` |
+| Identificador de seguimiento, registros y métricas opcionales | `test_chat_run_observability.py`, `test_chat_runs_metrics.py`, `test_chat_runs_store.py` |
+| Sustitución de dependencias en pruebas y creación de documentos | `test_chat_create_document_command.py`, `test_document_writer.py` |
+
+La [verificación operativa](AGENTIC_EVOLUTION.md#cierre-del-flujo-local) complementa estas pruebas. La disponibilidad de servicios remotos queda fuera de esta comprobación.
 
 ## 10. Relación con `runtime_graph.json`
 

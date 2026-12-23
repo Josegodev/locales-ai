@@ -4,7 +4,6 @@ Documentacion tecnica generada por lectura estatica del repositorio. No modifica
 
 ## Navegacion
 
-- [Inventario](inventory/files_inventory.md)
 - [Arquitectura](architecture/system_overview.md)
 - [Runtime](runtime/runtime_entrypoints.md)
 - [Contratos HTTP](contracts/http_contracts.md)
