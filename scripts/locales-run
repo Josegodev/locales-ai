@@ -1,0 +1,226 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+# Keep credentials private to the shell until starting the appropriate child.
+declare +x desktop_token="${NUCLEO_API_KEY:-}"
+declare +x admin_key="${NUCLEO_ADMIN_KEY:-}"
+declare +x reader_key="${NUCLEO_READER_KEY:-}"
+unset NUCLEO_API_KEY NUCLEO_ADMIN_KEY NUCLEO_READER_KEY NUCLEO_CODE_SESSION NUCLEO_EDIT_ENABLED
+
+if (( $# > 2 )) || { (( $# > 0 )) && [[ "$1" != "--nucleo" ]]; } ||
+   { (( $# == 2 )) && [[ "$2" != "--editar" ]]; }; then
+  echo "Uso: locales-run [--nucleo [--editar]]" >&2
+  exit 2
+fi
+
+launcher_path=$(readlink -f "${BASH_SOURCE[0]}")
+LOCALES_REPO_DIR=$(cd "$(dirname "$launcher_path")/.." && pwd)
+readonly LOCALES_REPO_DIR
+readonly LOCALES_BACKEND_URL="http://127.0.0.1:8000"
+readonly LOCALES_PYTHON="$LOCALES_REPO_DIR/.venv/bin/python"
+readonly LOCALES_UVICORN="$LOCALES_REPO_DIR/.venv/bin/uvicorn"
+readonly LOCALES_LOG_FILE="${XDG_RUNTIME_DIR:-/tmp}/locales-uvicorn-${UID}.log"
+readonly LOCALESP_REPO_DIR="$(dirname "$LOCALES_REPO_DIR")/LocalEsp"
+readonly LOCALESP_BACKEND_URL="http://127.0.0.1:8001"
+readonly LOCALESP_UVICORN="$LOCALESP_REPO_DIR/.venv/bin/uvicorn"
+readonly LOCALESP_LOG_FILE="${XDG_RUNTIME_DIR:-/tmp}/localesp-uvicorn-${UID}.log"
+
+backend_pid=""
+localesp_pid=""
+inventory_pid=""
+
+cleanup() {
+  if [[ -n "$inventory_pid" ]] && kill -0 "$inventory_pid" 2>/dev/null; then
+    kill "$inventory_pid" 2>/dev/null || true
+    wait "$inventory_pid" 2>/dev/null || true
+  fi
+  if [[ -n "$backend_pid" ]] && kill -0 "$backend_pid" 2>/dev/null; then
+    kill "$backend_pid" 2>/dev/null || true
+    wait "$backend_pid" 2>/dev/null || true
+  fi
+  if [[ -n "$localesp_pid" ]] && kill -0 "$localesp_pid" 2>/dev/null; then
+    kill "$localesp_pid" 2>/dev/null || true
+    wait "$localesp_pid" 2>/dev/null || true
+  fi
+}
+
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+if [[ ! -x "$LOCALES_PYTHON" ]]; then
+  echo "Error: no existe el intérprete $LOCALES_PYTHON" >&2
+  exit 1
+fi
+
+if ! command -v curl >/dev/null 2>&1; then
+  echo "Error: curl es necesario para comprobar el backend" >&2
+  exit 1
+fi
+
+is_nucleochat_ready() {
+  curl --fail --silent --show-error --max-time 1 "$LOCALES_BACKEND_URL/" 2>/dev/null \
+    | grep -E '"service"[[:space:]]*:[[:space:]]*"nucleochat"' >/dev/null
+}
+
+is_localesp_ready() {
+  curl --fail --silent --show-error --max-time 1 "$LOCALESP_BACKEND_URL/openapi.json" 2>/dev/null \
+    | grep -E '"title"[[:space:]]*:[[:space:]]*"LocalEsp"' >/dev/null
+}
+
+cd "$LOCALES_REPO_DIR"
+if is_nucleochat_ready; then
+  echo "NúcleoChat ya está activo en $LOCALES_BACKEND_URL"
+elif curl --silent --max-time 1 "$LOCALES_BACKEND_URL/" >/dev/null 2>&1; then
+  echo "Error: el puerto 8000 está ocupado por un servicio que no es NúcleoChat" >&2
+  exit 1
+elif [[ ! -x "$LOCALES_UVICORN" ]]; then
+  echo "Error: no existe Uvicorn en $LOCALES_UVICORN" >&2
+  exit 1
+else
+  echo "Iniciando NúcleoChat…"
+  "$LOCALES_UVICORN" app.main:app \
+    --app-dir "$LOCALES_REPO_DIR" \
+    --host 127.0.0.1 \
+    --port 8000 \
+    >"$LOCALES_LOG_FILE" 2>&1 &
+  backend_pid=$!
+
+  backend_ready=false
+  for _attempt in {1..50}; do
+    if ! kill -0 "$backend_pid" 2>/dev/null; then
+      echo "Error: Uvicorn terminó durante el arranque" >&2
+      tail -n 20 "$LOCALES_LOG_FILE" >&2 || true
+      exit 1
+    fi
+    if is_nucleochat_ready; then
+      backend_ready=true
+      break
+    fi
+    sleep 0.2
+  done
+
+  if [[ "$backend_ready" != true ]]; then
+    echo "Error: NúcleoChat no respondió después de 10 segundos" >&2
+    echo "Registro: $LOCALES_LOG_FILE" >&2
+    exit 1
+  fi
+fi
+
+localesp_ready=false
+if is_localesp_ready; then
+  localesp_ready=true
+  echo "LocalEsp ya está activo en $LOCALESP_BACKEND_URL"
+elif curl --silent --max-time 1 "$LOCALESP_BACKEND_URL/health" >/dev/null 2>&1; then
+  echo "Aviso: el puerto 8001 está ocupado por otro servicio. RAG LocalEsp desactivado." >&2
+elif [[ ! -x "$LOCALESP_UVICORN" ]]; then
+  echo "Aviso: no se encuentra Uvicorn de LocalEsp. Se abrirá solo el chat local." >&2
+else
+  echo "Iniciando RAG LocalEsp…"
+  (
+    cd "$LOCALESP_REPO_DIR"
+    exec "$LOCALESP_UVICORN" app.main:app --host 127.0.0.1 --port 8001
+  ) >"$LOCALESP_LOG_FILE" 2>&1 &
+  localesp_pid=$!
+
+  for _attempt in {1..50}; do
+    if ! kill -0 "$localesp_pid" 2>/dev/null; then
+      break
+    fi
+    if is_localesp_ready; then
+      localesp_ready=true
+      break
+    fi
+    sleep 0.2
+  done
+
+  if [[ "$localesp_ready" != true ]]; then
+    echo "Aviso: LocalEsp no arrancó. Se abrirá solo el chat local." >&2
+    echo "Registro: $LOCALESP_LOG_FILE" >&2
+    kill "$localesp_pid" 2>/dev/null || true
+    wait "$localesp_pid" 2>/dev/null || true
+    localesp_pid=""
+  fi
+fi
+
+start_inventory() {
+  local repo state ready
+  repo="$(dirname "$LOCALES_REPO_DIR")/NUCLEO"
+  if [[ ! -x "$repo/.venv/bin/python" || ! -f "$repo/app/api/routes/inventory.py" ]]; then
+    echo "Aviso: falta NUCLEO con soporte de inventario v1." >&2
+    return 1
+  fi
+  if [[ -z "${XDG_STATE_HOME:-}" && -z "${HOME:-}" ]]; then
+    echo "Aviso: no se encontró el directorio de estado de NUCLEO." >&2
+    return 1
+  fi
+  state="${XDG_STATE_HOME:-$HOME/.local/state}/nucleo"
+  if [[ "$state" != /* || "$(readlink -m "$state")/" == "$(readlink -f "$repo")/"* ]]; then
+    echo "Aviso: el directorio de registros debe estar fuera de NUCLEO." >&2
+    return 1
+  fi
+  mkdir -p -m 700 "$state" || return 1
+  if curl --disable --noproxy '*' -s --max-time 1 "$NUCLEO_BASE_URL/health" >/dev/null; then
+    echo "Aviso: puerto 8010 ocupado. Para un servidor de confianza ya iniciado, configura NUCLEO_BASE_URL y NUCLEO_TASKS_ENABLED=1." >&2
+    return 1
+  fi
+  if [[ -z "$admin_key" && -z "$reader_key" ]]; then
+    echo "Aviso: NUCLEO sin claves de servidor. Configura NUCLEO_READER_KEY o NUCLEO_ADMIN_KEY." >&2
+  fi
+  (
+    cd "$state" || exit 1
+    umask 077
+    export NUCLEO_ADMIN_KEY="$admin_key" NUCLEO_READER_KEY="$reader_key"
+    exec "$repo/.venv/bin/python" -B -m uvicorn app.main:app --app-dir "$repo" \
+      --host 127.0.0.1 --port 8010 --workers 1 --no-proxy-headers --no-access-log
+  ) >"$state/inventory-server.log" 2>&1 &
+  inventory_pid=$!
+  for _attempt in {1..50}; do
+    kill -0 "$inventory_pid" 2>/dev/null || break
+    ready=$(curl --disable --noproxy '*' -fs --max-time 1 "$NUCLEO_BASE_URL/health") || ready=""
+    if [[ "$ready" == *'"service":"nucleo"'* ]] && kill -0 "$inventory_pid" 2>/dev/null; then
+      return 0
+    fi
+    sleep 0.2
+  done
+  echo "Aviso: NUCLEO no arrancó. Consulta $state/inventory-server.log" >&2
+  return 1
+}
+
+if [[ "${1:-}" == "--nucleo" ]]; then
+  export NUCLEO_TASKS_ENABLED=1 NUCLEO_BASE_URL=http://127.0.0.1:8010
+  export NUCLEO_EDIT_ENABLED=0
+  profile="lectura"
+  if [[ "${2:-}" == "--editar" ]]; then
+    export NUCLEO_EDIT_ENABLED=1
+    profile="administrador (edición supervisada)"
+  fi
+  if [[ -z "$desktop_token" && -t 0 ]]; then
+    read -r -s -p "Clave de $profile de NUCLEO: " desktop_token || desktop_token=""
+    echo
+  fi
+  if [[ -z "$desktop_token" ]]; then
+    echo "Aviso: falta NUCLEO_API_KEY. Se abrirá el chat sin tareas." >&2
+    export NUCLEO_TASKS_ENABLED=0
+  else
+    # El servidor de código y el escritorio comparten una sesión efímera.
+    NUCLEO_CODE_SESSION=$("$LOCALES_PYTHON" -I -B -S -c 'import secrets; print(secrets.token_hex(32))')
+    export NUCLEO_CODE_SESSION
+    if ! start_inventory; then
+      echo "Tareas NUCLEO desactivadas. El chat sigue disponible." >&2
+      unset NUCLEO_CODE_SESSION NUCLEO_EDIT_ENABLED
+      export NUCLEO_TASKS_ENABLED=0
+    fi
+  fi
+fi
+if [[ "${NUCLEO_TASKS_ENABLED:-}" == 1 ]]; then
+  export NUCLEO_API_KEY="$desktop_token"
+fi
+
+echo "Abriendo la aplicación de escritorio…"
+env \
+  BACKEND_BASE_URL="$LOCALES_BACKEND_URL" \
+  LOCALESP_ENABLED="$localesp_ready" \
+  LOCALESP_BACKEND_URL="$LOCALESP_BACKEND_URL" \
+  "$LOCALES_PYTHON" desktop_app.py

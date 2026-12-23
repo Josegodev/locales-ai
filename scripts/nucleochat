@@ -1,0 +1,315 @@
+#!/usr/bin/env bash
+
+set -Eeuo pipefail
+
+# This web launcher only starts LOCALES services.
+unset NUCLEO_API_KEY NUCLEO_ADMIN_KEY NUCLEO_READER_KEY NUCLEO_CODE_SESSION
+launcher_path=$(readlink -f "${BASH_SOURCE[0]}")
+NUCLEO_REPO_DIR=$(cd "$(dirname "$launcher_path")/.." && pwd)
+readonly NUCLEO_REPO_DIR
+readonly NUCLEO_PYTHON="$NUCLEO_REPO_DIR/.venv/bin/python"
+readonly NUCLEO_URL="http://127.0.0.1:8000"
+readonly FRONTEND_URL="http://127.0.0.1:3000"
+readonly OLLAMA_URL="http://127.0.0.1:11434"
+readonly COMFYUI_URL="http://127.0.0.1:8188"
+readonly COMFYUI_DIR="${COMFYUI_DIR:-$HOME/IA/ComfyUI}"
+readonly COMFYUI_PYTHON="${COMFYUI_PYTHON:-$HOME/IA/comfy-env/bin/python}"
+readonly NUCLEOCHAT_RUNTIME_DIR="/tmp/nucleochat-${UID}"
+
+declare -a owned_pids=()
+declare -a owned_names=()
+declare -a owned_logs=()
+
+show_help() {
+  cat <<'EOF'
+Uso:
+  nucleochat           Inicia NúcleoChat y mantiene los servicios activos.
+  nucleochat --check   Comprueba el estado sin iniciar nada.
+  nucleochat --help    Muestra esta ayuda.
+
+Cuando NúcleoChat esté listo, abre http://127.0.0.1:3000 en este equipo.
+Desde otro dispositivo de la misma red, abre http://<IP-LAN>:3000.
+Pulsa Ctrl+C para cerrar únicamente los servicios iniciados por este comando.
+EOF
+}
+
+is_ollama_ready() {
+  curl --fail --silent --max-time 1 "$OLLAMA_URL/api/tags" 2>/dev/null \
+    | grep --quiet '"models"'
+}
+
+is_comfyui_ready() {
+  curl --fail --silent --max-time 1 "$COMFYUI_URL/system_stats" 2>/dev/null \
+    | grep --quiet '"system"'
+}
+
+is_nucleo_ready() {
+  curl --fail --silent --max-time 1 "$NUCLEO_URL/" 2>/dev/null \
+    | grep --quiet '"service":"nucleochat"'
+}
+
+is_frontend_ready() {
+  curl --fail --silent --max-time 1 "$FRONTEND_URL/" 2>/dev/null \
+    | grep --quiet '<title>NucleoChat'
+}
+
+http_service_responds() {
+  local url="$1"
+  curl --silent --output /dev/null --max-time 1 "$url" 2>/dev/null
+}
+
+show_status() {
+  local failed=0
+  local name
+  local check_function
+
+  while (( "$#" )); do
+    name="$1"
+    check_function="$2"
+    shift 2
+
+    if "$check_function"; then
+      echo "[activo]  $name"
+    else
+      echo "[inactivo] $name"
+      failed=1
+    fi
+  done
+
+  return "$failed"
+}
+
+register_process() {
+  owned_pids+=("$1")
+  owned_names+=("$2")
+  owned_logs+=("$3")
+}
+
+cleanup() {
+  local exit_code=$?
+  local index
+  local pid
+
+  trap - EXIT INT TERM
+
+  if (( ${#owned_pids[@]} > 0 )); then
+    echo
+    echo "Deteniendo los servicios iniciados por nucleochat…"
+  fi
+
+  for (( index=${#owned_pids[@]}-1; index>=0; index-- )); do
+    pid="${owned_pids[$index]}"
+    if kill -0 "$pid" 2>/dev/null; then
+      kill "$pid" 2>/dev/null || true
+    fi
+  done
+
+  for (( index=${#owned_pids[@]}-1; index>=0; index-- )); do
+    wait "${owned_pids[$index]}" 2>/dev/null || true
+  done
+
+  exit "$exit_code"
+}
+
+wait_until_ready() {
+  local name="$1"
+  local pid="$2"
+  local attempts="$3"
+  local check_function="$4"
+  local log_file="$5"
+  local attempt
+
+  for (( attempt=1; attempt<=attempts; attempt++ )); do
+    if "$check_function"; then
+      echo "$name está activo."
+      return 0
+    fi
+
+    if ! kill -0 "$pid" 2>/dev/null; then
+      echo "Error: $name terminó durante el arranque." >&2
+      tail -n 25 "$log_file" >&2 || true
+      return 1
+    fi
+
+    sleep 0.5
+  done
+
+  echo "Error: $name no respondió a tiempo." >&2
+  echo "Registro: $log_file" >&2
+  return 1
+}
+
+ensure_port_is_available() {
+  local url="$1"
+  local name="$2"
+
+  if http_service_responds "$url"; then
+    echo "Error: $url responde, pero no parece ser $name." >&2
+    echo "Detén el servicio que ocupa ese puerto y vuelve a ejecutar nucleochat." >&2
+    return 1
+  fi
+}
+
+validate_local_installation() {
+  if [[ ! -x "$NUCLEO_PYTHON" ]]; then
+    echo "Error: no existe el entorno Python de NUCLEO en $NUCLEO_PYTHON" >&2
+    return 1
+  fi
+  if [[ ! -f "$NUCLEO_REPO_DIR/app/main.py" ]]; then
+    echo "Error: no se encuentra app/main.py en $NUCLEO_REPO_DIR" >&2
+    return 1
+  fi
+  if [[ ! -f "$NUCLEO_REPO_DIR/frontend/index.html" ]]; then
+    echo "Error: no se encuentra el frontend de NúcleoChat." >&2
+    return 1
+  fi
+  if [[ ! -x "$COMFYUI_PYTHON" || ! -f "$COMFYUI_DIR/main.py" ]]; then
+    echo "Error: no se encuentra la instalación local de ComfyUI." >&2
+    echo "Revisa COMFYUI_DIR y COMFYUI_PYTHON." >&2
+    return 1
+  fi
+  if ! command -v ollama >/dev/null 2>&1; then
+    echo "Error: el comando ollama no está instalado o no está en PATH." >&2
+    return 1
+  fi
+}
+
+start_ollama() {
+  local log_file="$NUCLEOCHAT_RUNTIME_DIR/ollama.log"
+
+  if is_ollama_ready; then
+    echo "Ollama ya está activo."
+    return 0
+  fi
+
+  ensure_port_is_available "$OLLAMA_URL" "Ollama"
+  echo "Iniciando Ollama…"
+  ollama serve >"$log_file" 2>&1 &
+  local pid=$!
+  register_process "$pid" "Ollama" "$log_file"
+  wait_until_ready "Ollama" "$pid" 40 is_ollama_ready "$log_file"
+}
+
+start_comfyui() {
+  local log_file="$NUCLEOCHAT_RUNTIME_DIR/comfyui.log"
+
+  if is_comfyui_ready; then
+    echo "ComfyUI ya está activo."
+    return 0
+  fi
+
+  ensure_port_is_available "$COMFYUI_URL" "ComfyUI"
+  echo "Iniciando ComfyUI…"
+  (
+    cd "$COMFYUI_DIR"
+    exec "$COMFYUI_PYTHON" main.py --listen 127.0.0.1 --port 8188
+  ) >"$log_file" 2>&1 &
+  local pid=$!
+  register_process "$pid" "ComfyUI" "$log_file"
+  wait_until_ready "ComfyUI" "$pid" 240 is_comfyui_ready "$log_file"
+}
+
+start_nucleo() {
+  local log_file="$NUCLEOCHAT_RUNTIME_DIR/nucleo.log"
+
+  if is_nucleo_ready; then
+    echo "Backend NUCLEO ya está activo."
+    return 0
+  fi
+
+  ensure_port_is_available "$NUCLEO_URL" "el backend NUCLEO"
+  echo "Iniciando backend NUCLEO…"
+  (
+    cd "$NUCLEO_REPO_DIR"
+    exec "$NUCLEO_PYTHON" -m uvicorn app.main:app --host 0.0.0.0 --port 8000
+  ) >"$log_file" 2>&1 &
+  local pid=$!
+  register_process "$pid" "Backend NUCLEO" "$log_file"
+  wait_until_ready "Backend NUCLEO" "$pid" 60 is_nucleo_ready "$log_file"
+}
+
+start_frontend() {
+  local log_file="$NUCLEOCHAT_RUNTIME_DIR/frontend.log"
+
+  if is_frontend_ready; then
+    echo "Frontend ya está activo."
+    return 0
+  fi
+
+  ensure_port_is_available "$FRONTEND_URL" "el frontend de NúcleoChat"
+  echo "Iniciando frontend…"
+  "$NUCLEO_PYTHON" -m http.server 3000 \
+    --bind 0.0.0.0 \
+    --directory "$NUCLEO_REPO_DIR/frontend" \
+    >"$log_file" 2>&1 &
+  local pid=$!
+  register_process "$pid" "Frontend" "$log_file"
+  wait_until_ready "Frontend" "$pid" 20 is_frontend_ready "$log_file"
+}
+
+monitor_owned_processes() {
+  local index
+  local pid
+
+  while true; do
+    sleep 2
+    for (( index=0; index<${#owned_pids[@]}; index++ )); do
+      pid="${owned_pids[$index]}"
+      if ! kill -0 "$pid" 2>/dev/null; then
+        echo "Error: ${owned_names[$index]} se ha detenido." >&2
+        echo "Registro: ${owned_logs[$index]}" >&2
+        return 1
+      fi
+    done
+  done
+}
+
+case "${1:-}" in
+  "")
+    ;;
+  --check)
+    if ! command -v curl >/dev/null 2>&1; then
+      echo "Error: curl es necesario para comprobar los servicios." >&2
+      exit 1
+    fi
+    show_status \
+      "Ollama" is_ollama_ready \
+      "ComfyUI" is_comfyui_ready \
+      "Backend NUCLEO" is_nucleo_ready \
+      "Frontend" is_frontend_ready
+    exit $?
+    ;;
+  --help|-h)
+    show_help
+    exit 0
+    ;;
+  *)
+    echo "Error: opción desconocida: $1" >&2
+    show_help >&2
+    exit 2
+    ;;
+esac
+
+if ! command -v curl >/dev/null 2>&1; then
+  echo "Error: curl es necesario para comprobar los servicios." >&2
+  exit 1
+fi
+
+validate_local_installation
+mkdir -p "$NUCLEOCHAT_RUNTIME_DIR"
+
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+start_ollama
+start_comfyui
+start_nucleo
+start_frontend
+
+echo
+echo "NúcleoChat está listo: $FRONTEND_URL"
+echo "Acceso desde la red local: http://<IP-LAN>:3000"
+echo "Mantén esta terminal abierta. Pulsa Ctrl+C para detenerlo."
+
+monitor_owned_processes
