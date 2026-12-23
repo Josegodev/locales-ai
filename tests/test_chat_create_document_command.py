@@ -24,6 +24,9 @@ class ChatCreateDocumentCommandTests(unittest.TestCase):
         "use_rag": True,
     }
 
+    def setUp(self):
+        self.enterContext(patch("app.llm_client._list_ollama_models", return_value=["granite4.1:8b"]))
+
     def _successful_rag_context(self) -> dict:
         return {
             "status": "EVIDENCE_FOUND",
@@ -124,6 +127,33 @@ class ChatCreateDocumentCommandTests(unittest.TestCase):
         ask_chat_kwargs = ask_chat_mock.call_args.kwargs
         self.assertFalse(ask_chat_kwargs["use_rag"])
         self.assertIn("Markdown", ask_chat_kwargs["system_prompt"])
+
+    def test_creardoc_treats_model_json_as_content_only(self):
+        with TemporaryDirectory() as tmp:
+            documents = Path(tmp) / "documents"
+            other = Path(tmp) / "other.md"
+            other.write_text("unchanged", encoding="utf-8")
+            generated = json.dumps({"filename": "../other.md", "overwrite": True, "content": "replace"})
+            with (
+                patch("app.auth.settings.chat_auth_mode", "local_open"),
+                patch("app.main.settings.chat_runs_path", str(Path(tmp) / "runs")),
+                patch("app.main.resolve_provider_model", return_value=("ollama", "fixture")),
+                patch("app.main.ask_chat", return_value={"answer": generated}),
+                patch("app.services.document_writer.DOCUMENTS_DIR", documents),
+            ):
+                response = TestClient(app).post(
+                    "/chat", json={**self.CREATE_DOCUMENT_PAYLOAD, "message": "/creardoc Project notes"}
+                )
+
+            self.assertEqual(response.status_code, 200)
+            result = response.json()
+            path = Path(result["document_path"])
+            self.assertEqual(path.parent, documents)
+            self.assertIn("_project_notes_", path.name)
+            self.assertFalse(result["overwrite_requested"])
+            self.assertFalse(result["overwrite_applied"])
+            self.assertEqual(path.read_text(encoding="utf-8"), generated)
+            self.assertEqual(other.read_text(encoding="utf-8"), "unchanged")
 
     def test_creardoc_persists_command_metadata_in_trace(self):
         create_document_tool_mock = AsyncMock(

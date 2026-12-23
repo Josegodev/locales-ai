@@ -212,29 +212,39 @@ class ChatEvalFoundationTests(unittest.TestCase):
         self.assertEqual(payload["cases_file"], str(cases_path))
         self.assertEqual(payload["baseline_file"], str(baseline_path))
 
-    def test_chat_endpoint_creates_front_run_file(self):
+    def test_chat_persists_a_chat_run_without_creating_an_eval_run(self):
         with TemporaryDirectory() as tmpdir:
             runs_dir = Path(tmpdir) / "runs"
-            with patch("app.auth.settings.chat_auth_mode", "local_open"):
-                with patch("app.main.chat_eval_runner.DEFAULT_OUT_DIR", str(runs_dir)):
-                    with patch("app.main.build_document_prompt", return_value=self._successful_rag_context()):
-                        with patch(
-                            "app.main.ask_chat",
-                            return_value={
-                                "status": "ok",
-                                "provider": "ollama",
-                                "model": "granite4.1:8b",
-                                "temperature": 0.2,
-                                "use_rag": True,
-                                "answer": "Transformer basado en attention.",
-                            },
-                        ):
-                            response = TestClient(app).post(
-                                "/chat",
-                                json={"message": "hola", "provider": "ollama", "model": "granite4.1:8b"},
-                            )
-        self.assertEqual(response.status_code, 200)
-        self.assertFalse(runs_dir.exists() and list(runs_dir.glob("*_front_chat_run.json")))
+            chat_dir = Path(tmpdir) / "CHAT_RUNS"
+            with (
+                patch("app.auth.settings.chat_auth_mode", "local_open"),
+                patch("app.main.chat_eval_runner.DEFAULT_OUT_DIR", str(runs_dir)),
+                patch("app.main.settings.chat_runs_path", str(chat_dir)),
+                patch("app.llm_client._list_ollama_models", return_value=["granite4.1:8b"]),
+                patch("app.main.build_document_prompt", return_value=self._successful_rag_context()),
+                patch(
+                    "app.main.ask_chat",
+                    return_value={
+                        "status": "ok",
+                        "provider": "ollama",
+                        "model": "granite4.1:8b",
+                        "temperature": 0.2,
+                        "use_rag": True,
+                        "answer": "Transformer basado en attention.",
+                    },
+                ),
+            ):
+                response = TestClient(app).post(
+                    "/chat",
+                    json={"message": "hola", "provider": "ollama", "model": "granite4.1:8b"},
+                )
+
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(list(runs_dir.glob("*.json")), [])
+            files = list(chat_dir.glob("*.json"))
+            self.assertEqual(len(files), 1)
+            saved = json.loads(files[0].read_text(encoding="utf-8"))
+            self.assertEqual(saved["trace_id"], response.json()["trace_id"])
 
     def test_saved_eval_runs_endpoint_lists_only_eval_artifacts(self):
         with TemporaryDirectory() as tmpdir:

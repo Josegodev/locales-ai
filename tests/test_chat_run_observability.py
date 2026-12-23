@@ -19,6 +19,9 @@ class ChatRunObservabilityTests(unittest.TestCase):
         "active_document_title": "doc.pdf",
     }
 
+    def setUp(self):
+        self.enterContext(patch("app.llm_client._list_ollama_models", return_value=["granite4.1:8b"]))
+
     def _successful_rag_context(self) -> dict:
         return {
             "status": "EVIDENCE_FOUND",
@@ -181,6 +184,30 @@ class ChatRunObservabilityTests(unittest.TestCase):
         self.assertEqual(payload["max_tokens"], 256)
         self.assertEqual(payload["top_p"], 0.9)
         self.assertEqual(payload["top_k"], 40)
+
+    def test_empty_model_answer_is_an_error_in_http_run_and_log(self):
+        model = self.CHAT_PAYLOAD["model"]
+        with (
+            TemporaryDirectory() as tmpdir,
+            patch.dict("os.environ", {"CHAT_RUNS_DIR": tmpdir}),
+            patch("app.auth.settings.chat_auth_mode", "local_open"),
+            patch("app.main.resolve_provider_model", return_value=("ollama", model)),
+            patch("app.main.ask_chat", return_value={"model": model, "answer": "  "}),
+            patch("app.main.log_event") as log_event,
+        ):
+            response = TestClient(app).post("/chat", json={**self.CHAT_PAYLOAD, "use_rag": False})
+            run_file, = Path(tmpdir).glob("chat_run_*.json")
+            run = json.loads(run_file.read_text(encoding="utf-8"))
+
+        self.assertEqual(response.status_code, 502)
+        detail = response.json()["detail"]
+        self.assertEqual(detail["code"], "rag_answer_contract_invalid")
+        event = log_event.call_args.kwargs
+        self.assertEqual(event["event"], "fastapi.chat.failed")
+        for record in (run, event):
+            self.assertEqual(record["status"], "error")
+            self.assertEqual(record["trace_id"], detail["trace_id"])
+            self.assertEqual(record["error_code"], detail["code"])
 
     def test_controlled_error_also_persists_chat_run(self):
         with TemporaryDirectory() as tmpdir:

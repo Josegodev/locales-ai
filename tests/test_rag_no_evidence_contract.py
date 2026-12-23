@@ -9,6 +9,9 @@ from app.rag_client import NO_EVIDENCE_MARKER, query_remote_rag
 
 
 class RagNoEvidenceContractTests(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch("app.llm_client._list_ollama_models", return_value=["granite4.1:8b"]))
+
     def test_remote_rag_timeout_returns_no_fake_evidence(self):
         with patch("app.rag_client.requests.post", side_effect=requests.Timeout):
             result = query_remote_rag("que es self rag?", top_k=3, trace_id="trace-1")

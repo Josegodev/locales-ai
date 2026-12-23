@@ -7,6 +7,9 @@ from app.main import app
 
 
 class ChatTemperatureContractTests(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch("app.llm_client._list_ollama_models", return_value=["granite4.1:8b"]))
+
     def _rag_context(self) -> dict:
         return {"status": "EVIDENCE_FOUND", "prompt": "context prompt", "chunks": []}
 
@@ -168,7 +171,7 @@ class ChatTemperatureContractTests(unittest.TestCase):
 
     def test_chat_accepts_top_k_and_propagates_it(self):
         with patch("app.auth.settings.chat_auth_mode", "local_open"):
-            with patch("app.main.build_document_prompt", return_value=self._rag_context()):
+            with patch("app.main.build_document_prompt", return_value=self._rag_context()) as retrieve:
                 with patch(
                     "app.main.ask_chat",
                     return_value={
@@ -189,10 +192,11 @@ class ChatTemperatureContractTests(unittest.TestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(ask_chat_mock.call_args.kwargs["top_k"], 40)
+        self.assertEqual(retrieve.call_args.kwargs["limit"], 10)
 
     def test_chat_uses_backend_default_top_k_when_missing(self):
         with patch("app.auth.settings.chat_auth_mode", "local_open"):
-            with patch("app.main.build_document_prompt", return_value=self._rag_context()):
+            with patch("app.main.build_document_prompt", return_value=self._rag_context()) as retrieve:
                 with patch(
                     "app.main.ask_chat",
                     return_value={
@@ -213,6 +217,7 @@ class ChatTemperatureContractTests(unittest.TestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(ask_chat_mock.call_args.kwargs["top_k"], 40)
+        self.assertEqual(retrieve.call_args.kwargs["limit"], 3)
 
     def test_chat_rejects_negative_temperature(self):
         with patch("app.auth.settings.chat_auth_mode", "local_open"):

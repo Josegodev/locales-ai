@@ -14,7 +14,6 @@ from rag_service.main import app as rag_app
 
 REQUEST_ID = "12345678123456781234567812345678"
 AUTH_HEADERS = {"Authorization": "Bearer test-dev-token"}
-settings.jose_dev_token = "test-dev-token"
 
 
 def _create_documents_db(db_path: Path) -> None:
@@ -103,6 +102,10 @@ def _create_documents_db(db_path: Path) -> None:
 
 
 class RemoteRagServiceTests(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch("app.llm_client._list_ollama_models", return_value=["granite4.1:8b"]))
+        self.enterContext(patch.object(settings, "jose_dev_token", "test-dev-token"))
+
     def test_chat_without_evidence_returns_safe_refusal_without_calling_model(self):
         client = TestClient(chat_app, headers=AUTH_HEADERS)
 

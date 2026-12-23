@@ -5,6 +5,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from DB.chunks import document_context
+from scripts import ingest_nucleo_md
 
 
 def _create_legacy_documents_sqlite(db_path: Path) -> None:
@@ -51,25 +52,25 @@ def _create_legacy_documents_sqlite(db_path: Path) -> None:
             ),
             (
                 "EVOLUTION_MAP.md",
-                "/home/user/NUCLEO/docs_esp/EVOLUTION_MAP.md",
+                "/tmp/fixtures/NUCLEO/docs_esp/EVOLUTION_MAP.md",
                 "sha-evolution",
                 "NUCLEO AgentRuntime acts as the orchestrator of execution.",
             ),
             (
                 "orchestrator.md",
-                "/home/user/NUCLEO/docs_esp/modules/orchestrator.md",
+                "/tmp/fixtures/NUCLEO/docs_esp/modules/orchestrator.md",
                 "sha-orchestrator",
                 "El orquestador coordina planner, policy y runtime de NUCLEO.",
             ),
             (
                 "internal_transformers.md",
-                "/home/user/NUCLEO/docs_esp/internal_transformers.md",
+                "/tmp/fixtures/NUCLEO/docs_esp/internal_transformers.md",
                 "sha-internal-transformers",
                 "Nota interna que menciona transformers pero no es documentación oficial.",
             ),
             (
                 "session_20260501_frontend_unificado.md",
-                "/home/user/NUCLEO/sessions/session_20260501_frontend_unificado.md",
+                "/tmp/fixtures/NUCLEO/sessions/session_20260501_frontend_unificado.md",
                 "sha-session",
                 "La sesion interna habla del rendimiento del frontend unificado, no del paper de RAG.",
             ),
@@ -144,6 +145,30 @@ def _create_legacy_documents_sqlite(db_path: Path) -> None:
 
 
 class DocumentContextTests(unittest.TestCase):
+    def test_markdown_import_requires_an_existing_database_and_skips_duplicate_content(self):
+        with TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            db = root / "documents.sqlite"
+            (root / "sample.md").write_text("Synthetic example", encoding="utf-8")
+            with patch.object(ingest_nucleo_md, "MD_DIR", root), patch.object(ingest_nucleo_md, "DB_PATH", db):
+                with self.assertRaises(FileNotFoundError):
+                    ingest_nucleo_md.main()
+                self.assertFalse(db.exists())
+
+                _create_legacy_documents_sqlite(db)
+                ingest_nucleo_md.main()
+                ingest_nucleo_md.main()
+
+            conn = sqlite3.connect(db)
+            try:
+                rows = conn.execute(
+                    "SELECT text FROM chunks JOIN documents ON documents.id = chunks.document_id "
+                    "WHERE filename = 'sample.md'"
+                ).fetchall()
+                self.assertEqual(rows, [("Synthetic example",)])
+            finally:
+                conn.close()
+
     def test_safe_migration_adds_document_metadata_and_classifies_existing_rows(self):
         with TemporaryDirectory() as tmpdir:
             db_path = Path(tmpdir) / "documents.sqlite"

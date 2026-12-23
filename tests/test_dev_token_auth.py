@@ -17,6 +17,9 @@ FRONTEND_INDEX_HTML = REPO_ROOT / "frontend" / "index.html"
 class DevTokenAuthTests(unittest.TestCase):
     CHAT_PAYLOAD = {"message": "hola", "provider": "ollama", "model": "granite4.1:8b"}
 
+    def setUp(self):
+        self.enterContext(patch("app.llm_client._list_ollama_models", return_value=["granite4.1:8b"]))
+
     def _build_cors_test_app(self) -> FastAPI:
         cors_app = FastAPI()
         app_main._configure_cors(cors_app)
@@ -54,14 +57,20 @@ class DevTokenAuthTests(unittest.TestCase):
         self.assertEqual(response.status_code, 204)
         self.assertEqual(response.text, "")
 
-    def test_startup_logs_chat_only_runtime_mode(self):
-        with patch("app.main.settings.jose_dev_token", "test-dev-token"):
-            with patch("app.main.get_logger") as get_logger:
-                with TestClient(app):
-                    pass
+    def test_startup_logs_gateway_runtime_mode(self):
+        with (
+            patch("app.main.settings.jose_dev_token", "test-dev-token"),
+            patch("app.main.get_logger") as get_logger,
+            patch("app.roleplay.router.get_roleplay_store") as store,
+            patch("app.roleplay.router.get_character_image_service") as service,
+            TestClient(app),
+        ):
+            service.assert_called_once_with(store.return_value)
+            service.return_value.discover_character_image_folders.assert_called_once_with()
+            service.return_value.audit_character_image_store.assert_called_once_with()
 
         get_logger.return_value.info.assert_any_call("JOSE_DEV_TOKEN configured: %s", "true")
-        get_logger.return_value.info.assert_any_call("Chat-only runtime mode enabled for /chat and /health.")
+        get_logger.return_value.info.assert_any_call("Gateway runtime enabled for chat and local image generation.")
 
     def test_chat_local_open_accepts_request_without_token(self):
         with patch("app.auth.settings.chat_auth_mode", "local_open"):
@@ -217,6 +226,29 @@ class DevTokenAuthTests(unittest.TestCase):
         self.assertIn("authorization", allowed_headers)
         self.assertIn("content-type", allowed_headers)
 
+    def test_cors_allows_roleplay_crud_methods(self):
+        with patch("app.main.settings.app_env", "local"):
+            with patch.object(
+                type(app_main.settings),
+                "frontend_allowed_origins",
+                return_value=[],
+            ):
+                client = TestClient(self._build_cors_test_app())
+                for method in ("PATCH", "DELETE"):
+                    with self.subTest(method=method):
+                        response = client.options(
+                            "/chat",
+                            headers={
+                                "Origin": "http://127.0.0.1:3000",
+                                "Access-Control-Request-Method": method,
+                                "Access-Control-Request-Headers": "content-type",
+                            },
+                        )
+
+                        self.assertEqual(response.status_code, 200)
+                        allowed_methods = response.headers["access-control-allow-methods"]
+                        self.assertIn(method, allowed_methods)
+
     def test_chat_cors_blocks_non_listed_origin(self):
         with patch("app.main.settings.app_env", "prod"):
             with patch.object(
@@ -333,6 +365,18 @@ class DevTokenAuthTests(unittest.TestCase):
         self.assertIn("locales.chatModelKey", frontend_js)
         self.assertIn("provider: selected.provider", frontend_js)
         self.assertIn("model: selected.model", frontend_js)
+        self.assertNotIn("inferProviderFromModel", frontend_js)
+
+    def test_incompatible_local_model_never_calls_a_provider(self):
+        with (
+            patch("app.auth.settings.chat_auth_mode", "local_open"),
+            patch("app.main.save_chat_run"),
+            patch("app.main.ask_chat") as ask_chat,
+        ):
+            response = TestClient(app).post("/chat", json={**self.CHAT_PAYLOAD, "model": "gpt-5.5"})
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json()["detail"]["code"], "invalid_provider_model_pair")
+        ask_chat.assert_not_called()
 
     def test_frontend_uses_normalized_backend_url_and_health_endpoint(self):
         frontend_js = FRONTEND_APP_JS.read_text(encoding="utf-8")
